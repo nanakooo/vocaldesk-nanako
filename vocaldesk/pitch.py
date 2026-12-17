@@ -94,17 +94,21 @@ def marks(freq):
     return np.interp(np.arange(0., turns[-1], 1.), turns, np.arange(len(freq))*HOP)
 
 
-def schedule(hz, options, report):
+def schedule(hz, options, report, *, steps=None):
     """先构建全曲的音高标记，确保跨越磁盘读写边界时不会重置相位。"""
     boundaries = np.flatnonzero(np.diff(np.r_[False, hz>0, False].astype(int)))
     parts = []
     changed = 0
     for first, end in boundaries.reshape(-1, 2):
-        if end-first < 9:         # 略过短促辅音和不足 90 ms 的片段
+        if end-first < (5 if steps is not None else 9):         # 略过短促辅音和不足 90 ms 的片段
             continue
         report(None, None)
-        base, delta = plan(hz[first:end], options)
-        if np.max(np.abs(delta)) < .008:
+        if steps is None:
+            base, delta = plan(hz[first:end], options)
+        else:
+            base = ndimage.median_filter(hz[first:end],size=3,mode="nearest")
+            delta = steps[first:end]
+        if np.max(np.abs(delta)) < (.005 if steps is not None else .008):
             continue
         changed += np.count_nonzero(np.abs(delta) >= .008)
         source = marks(base)
@@ -115,6 +119,8 @@ def schedule(hz, options, report):
         radius = 1.25 * SR / np.interp(target, np.arange(len(base))*HOP, base)
         margin = np.minimum(target, (len(base)-1)*HOP-target)
         fade = np.clip((margin - .012*SR)/(.025*SR), 0., 1.)
+        if steps is not None:
+            fade = np.clip((margin-.003*SR)/(.012*SR),0.,1.)
         parts.append(np.column_stack((target+first*HOP, source[index]-target, radius, fade)))
     return (np.vstack(parts) if parts else np.empty((0, 4))), changed
 

@@ -29,9 +29,11 @@ if errorlevel 1 goto missing
 echo [2/4] Installing project dependencies in the local virtual environment...
 "%PY%" -E -s -m pip install --disable-pip-version-check -r requirements.txt
 if errorlevel 1 goto failed
+if /I "%~1"=="--lean" goto smoke
 echo [3/4] Installing the alternate CPU engine...
 "%PY%" -E -s -m pip install --disable-pip-version-check -r requirements-fallback.txt
 if errorlevel 1 echo Optional engine unavailable. Testing the primary engine.
+:smoke
 echo [4/4] Testing FFmpeg and the actual separation model. Please wait...
 "%PY%" -E -s -X utf8 check_env.py --fetch-model --smoke > diagnostic.txt 2>&1
 if errorlevel 1 goto checkfailed

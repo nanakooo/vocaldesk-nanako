@@ -14,7 +14,7 @@ from PyQt6.QtWidgets import (QApplication, QButtonGroup, QCheckBox, QFileDialog,
 
 from .settings import Settings, PRESETS, SPECS, compressor_params
 from .settings import PitchSettings, SCALES, ROOT_NOTES, RESOURCE
-from .settings import EFFECT_LABELS, EFFECT_PRESETS, Effects, CUSTOM, DESCRIPTIONS
+from .settings import EFFECT_LABELS, EFFECT_PRESETS, Effects, CUSTOM, DESCRIPTIONS, CLOSE, HALL, preset_tuning
 from .worker import Worker
 from .player import Player
 
@@ -263,25 +263,30 @@ class Parameters(QFrame):
         self.buttons = {}
         self.next_id = len(PRESETS)
         self.group = QButtonGroup(self)
-        self.preset_bar = QHBoxLayout()
+        self.preset_bar = QGridLayout()
         self.preset_bar.setSpacing(6)
         for i, name in enumerate(PRESETS):
             b = QPushButton(name)
             b.setCheckable(True)
             self.group.addButton(b, i)
             self.buttons[name] = b
-            self.preset_bar.addWidget(b)
+            self.preset_bar.addWidget(b, i // 3, i % 3)
+        for column in range(3):
+            self.preset_bar.setColumnStretch(column, 1)
         self.add_button = button("新建", self.prompt_add, "text")
         self.add_button.setToolTip("把当前基础参数和进阶效果保存为新的自定义参数项")
         self.remove_button = button("删除", self.prompt_delete, "text")
         self.remove_button.setToolTip("删除当前自定义参数项，内置预设不可删除")
         self.remove_button.setEnabled(False)
-        options = QHBoxLayout()
-        options.setSpacing(6)
+        options = QVBoxLayout()
+        options.setSpacing(4)
         options.addLayout(self.preset_bar)
-        options.addStretch(1)
-        options.addWidget(self.add_button)
-        options.addWidget(self.remove_button)
+        tools = QHBoxLayout()
+        tools.setSpacing(6)
+        tools.addStretch(1)
+        tools.addWidget(self.add_button)
+        tools.addWidget(self.remove_button)
+        options.addLayout(tools)
         self.group.button(0).setChecked(True)
         self.group.buttonClicked.connect(self.restore)
         layout.addLayout(options)
@@ -354,12 +359,12 @@ class Parameters(QFrame):
         self.states[name] = self.defaults[name]
         self.reference.invalidate()
         self.apply_state(self.states[name])
-        if name == CUSTOM:
-            self.pitch.restore()
-            self.pitch.amount.setValue(65)
+        if name in (CUSTOM, CLOSE, HALL):
+            self.pitch.apply(preset_tuning(name))
         self.description.setText(self.descriptions[name])
         self.previous_preset = name
         self.remove_button.setEnabled(name in self.custom_names)
+        self.update_hints()
 
     def capture(self):
         return self.snapshot(), self.advanced.snapshot()
@@ -391,13 +396,18 @@ class Parameters(QFrame):
         self.description.setText(self.descriptions[current])
         self.reference.invalidate()
         self.apply_state(self.states[current])
-        if current == CUSTOM:
-            self.pitch.restore()
-            self.pitch.amount.setValue(65)
-        elif self.previous_preset == CUSTOM and self.pitch.snapshot() == PitchSettings(strength=65):
+        if current in (CUSTOM, CLOSE, HALL):
+            self.pitch.apply(preset_tuning(current))
+        elif self.previous_preset in (CUSTOM, CLOSE, HALL) and self.pitch.snapshot() == preset_tuning(self.previous_preset):
             self.pitch.restore()
         self.previous_preset = current
         self.remove_button.setEnabled(current in self.custom_names)
+        self.update_hints()
+
+    def update_hints(self):
+        spec = SPECS[7]
+        note = ("立体声长混响 · 预延迟 60 ms / 衰减 2.6 秒" if self.preset == HALL else spec.hint)
+        self.sliders[7].setToolTip(f"{note}\n范围 {spec.low} 至 {spec.high}，步长 {spec.step}")
 
     def unique_name(self):
         index = 1
@@ -417,10 +427,11 @@ class Parameters(QFrame):
         self.custom_names.append(name)
         b = QPushButton(name)
         b.setCheckable(True)
-        self.group.addButton(b, self.next_id)
+        slot = self.next_id
+        self.group.addButton(b, slot)
         self.next_id += 1
         self.buttons[name] = b
-        self.preset_bar.addWidget(b)
+        self.preset_bar.addWidget(b, slot // 3, slot % 3)
         b.setChecked(True)
         # 新预设的初始值就是当前界面状态，无需重新填值，也不会改动当前音准设置。
         self.previous_preset = name
@@ -484,6 +495,7 @@ class MainWindow(QMainWindow):
         self.setWindowTitle("清唱 · VocalDesk  |  本地人声修音")
         self.setStyleSheet((RESOURCE / "vocaldesk" / "style.qss").read_text(encoding="utf8"))
         self.worker = None
+        self.editor = None
         self.closing = False
         self.source = self.destination = self.result = None
         self.last_message = ""
@@ -543,9 +555,13 @@ class MainWindow(QMainWindow):
         actions = QHBoxLayout()
         self.start = button("开始修音", self.begin, "go")
         self.start.setEnabled(False)
+        self.graph = button("图形化修音", self.graphical)
+        self.graph.setEnabled(False)
+        self.graph.setToolTip("分离人声后进入音高画布，确认后按当前音色预设导出。不会重复应用左侧自动纠音。")
         self.cancel = button("取消任务", self.stop)
         self.cancel.setEnabled(False)
         actions.addWidget(self.start, 1)
+        actions.addWidget(self.graph)
         actions.addWidget(self.cancel)
         box.addLayout(actions)
         panes.addWidget(right, 11)
@@ -584,6 +600,7 @@ class MainWindow(QMainWindow):
         self.update_dest()
         self.clear_output()
         self.start.setEnabled(True)
+        self.graph.setEnabled(True)
         self.status.setText("准备就绪")
 
     def choose_dest(self):
@@ -593,7 +610,7 @@ class MainWindow(QMainWindow):
             self.update_dest()
 
     def update_dest(self):
-        self.dest = self.destination or self.source.parent / "修音输出"
+        self.dest = self.destination or (self.source.parent / "修音输出" if self.source else Path.home() / "修音输出")
         self.dest_edit.setText(str(self.dest))
         self.dest_edit.setToolTip(str(self.dest))
 
@@ -624,7 +641,40 @@ class MainWindow(QMainWindow):
         self.last_message = ""
         self.launch(True)
 
-    def launch(self, matching):
+    def graphical(self):
+        if self.worker is not None or not self.source:
+            return
+        self.clear_output()
+        self.launch(False, graphical=True)
+
+    @pyqtSlot(object)
+    def open_editor(self, score):
+        if not self.worker or self.closing or self.worker.cancelled.is_set():
+            return
+        try:
+            from .editor import PitchEditor
+            editor = PitchEditor(score, self.worker, self.source.name, self)
+            self.editor = editor
+            editor.finished.connect(self.editor_done)
+            editor.open()
+        except Exception:
+            import traceback
+            self.stop()
+            self.failed("无法启动音高画布", traceback.format_exc())
+
+    @pyqtSlot(int)
+    def editor_done(self, code):
+        editor, self.editor = self.editor, None
+        if editor:
+            if self.worker and not self.worker.cancelled.is_set():
+                if code:
+                    self.worker.commands.put(("commit", editor.state))
+                else:
+                    self.stop()
+            editor.deleteLater()
+
+    def launch(self, matching, graphical=False):
+        self.graph.setEnabled(False)
         self.files.setEnabled(False)
         self.parameters.setEnabled(False)
         self.start.setEnabled(False)
@@ -634,13 +684,16 @@ class MainWindow(QMainWindow):
         job = dict(source=self.source,params=self.parameters.snapshot(),
                    effects=self.parameters.advanced.snapshot())
         if matching:
-            job.update(reference=self.parameters.reference.path)
+            job.update(reference=self.parameters.reference.path, preset=self.parameters.preset)
         else:
             job.update(destination=self.dest,preset=self.parameters.preset,
                        keep=self.keep.isChecked(),tuning=self.parameters.pitch.snapshot())
         worker = Worker(job, self, matching=matching)
         self.worker = worker
         queued = Qt.ConnectionType.QueuedConnection
+        if graphical:
+            worker.graphical = True
+            worker.ready.connect(self.open_editor, queued)
         worker.progress.connect(self.on_progress, queued)
         worker.success.connect(self.matched if matching else self.completed, queued)
         worker.problem.connect(self.failed, queued)
@@ -699,8 +752,11 @@ class MainWindow(QMainWindow):
 
     @pyqtSlot()
     def unlock(self):
+        if self.editor:
+            self.editor.reject()
         self.worker.deleteLater()
         self.worker = None
+        self.graph.setEnabled(self.source is not None)
         self.files.setEnabled(True)
         self.parameters.setEnabled(True)
         self.start.setEnabled(True)

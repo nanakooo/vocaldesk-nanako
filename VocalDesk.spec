@@ -34,8 +34,13 @@ binaries += ov_binaries
 
 hiddenimports = ov_hidden + [
     "vocaldesk",
+    "vocaldesk.editor",
     "vocaldesk.infer_child",
+    "vocaldesk.live",
     "vocaldesk.reference",
+    "vocaldesk.roll",
+    "vocaldesk.score",
+    "vocaldesk.visual_audio",
 ]
 
 a = Analysis(

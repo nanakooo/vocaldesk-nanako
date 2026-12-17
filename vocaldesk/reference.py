@@ -112,9 +112,9 @@ def recommend(current, source, reference):
     return Match(source, reference, current, updated)
 
 
-def compare(source, reference, params, effects, notify, cancelled):
+def compare(source, reference, params, effects, notify, cancelled, preset=""):
     from .pipeline import Cancelled
-    from . import dsp, studio
+    from . import dsp, live
     last = 0
     def report(pct, msg):
         nonlocal last
@@ -137,7 +137,7 @@ def compare(source, reference, params, effects, notify, cancelled):
         judged = []
         for i,x in enumerate(clips):
             report(88+10*i/len(clips),f"分析当前音色 · {i+1}/{len(clips)}")
-            judged.append(studio.voice(dsp.clean(x,params),params,effects))
+            judged.append(live.vocal(dsp.clean(x,params),params,effects,preset))
         result = recommend(params,profile(judged),target)
     report(100,"参考匹配完成 · 请检查推荐值")
     return result

@@ -4,10 +4,11 @@ from contextlib import ExitStack
 import numpy as np
 import soundfile as sf
 from .settings import SR, PitchSettings, Effects
-from . import dsp, pitch, studio
+from . import dsp, pitch, studio, live
+from .settings import HALL
 
 BLOCK = 10*SR
-CONTEXT = int(1.4*SR)
+CONTEXT = int(2.8*SR)
 FADE = int(.12*SR)
 
 
@@ -43,31 +44,50 @@ def render(inputs, target, fn, report, label, lo, hi, final=False):
         report(hi, label)
 
 
-def process(folder, p, report, tuning=PitchSettings(), effects=Effects()):
-    v = folder / "02-vocal.wav"
+def process(folder, p, report, tuning=PitchSettings(), effects=Effects(), preset="", *, edited=None, release=False):
+    v = edited or folder / "02-vocal.wav"
     music = folder / "03-instrumental.wav"
     clean = folder / "04-clean.wav"
     tone = folder / "05-tone.wav"
     room = folder / "06-room.wav"
     master = folder / "07-master.wav"
+    def retire(*paths):
+        # 只在新建的单任务目录内回收最后一次使用完的缓存，Windows 文件锁留到 finally 统一重试。
+        if release:
+            for file in paths:
+                if file.parent == folder:
+                    try:
+                        file.unlink(missing_ok=True)
+                    except OSError:
+                        pass
+
     render([v], clean, lambda x: dsp.clean(x, p), report, "高通、降噪与去齿音", 57, 61)
+    retire(v)
     tuned = clean
-    if tuning.active:
+    if edited is not None:
+        report(68, "图形化音高已应用")
+    elif tuning.active:
         tuned = folder / "04b-tuned.wav"
         pitch.correct(clean, tuned, tuning, report)
+        retire(clean)
     else:
         report(68, "音准修正已关闭")
     effects.validate()
     title = "均衡与压缩 · 进阶人声处理" if effects != Effects() else "EQ 与动态压缩"
-    render([tuned], tone, lambda x: studio.voice(x,p,effects), report, title, 68, 75)
-    render([tone], room, lambda x: dsp.room(x, p.wet), report, "轻度房间混响", 75, 78)
+    render([tuned], tone, lambda x: live.vocal(x,p,effects,preset), report, title, 68, 75)
+    retire(tuned)
+    render([tone], room, lambda x: live.ambience(x,p.wet,preset), report, ("立体声长混响" if preset==HALL else "轻度房间混响"), 75, 78)
     backing = music
     if effects.duck:
         backing = folder / "06b-ducked.wav"
         render([music,tone], backing, lambda x,v: studio.duck(x,v,effects.duck),
                report, "伴奏动态避让", 78, 81)
-    render([room, backing], master, lambda x,y: dsp.mix(x,y,p),
+    retire(tone)
+    if backing != music:
+        retire(music)
+    render([room, backing], master, lambda x,y: live.master(x,y,p,preset),
            report, "混音与 -1.0 dBFS 峰值限制", 81, 85, final=True)
+    retire(room,backing)
     return master
 
 

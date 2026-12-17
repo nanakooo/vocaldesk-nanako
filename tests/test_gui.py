@@ -152,6 +152,39 @@ class WindowTests(unittest.TestCase):
         self.assertNotIn("我的预设", panel.buttons)
         self.assertEqual(panel.preset, "流行通用")
 
+    def test_live_presets_and_graphical_entry(self):
+        from vocaldesk.settings import CLOSE, HALL, EFFECT_PRESETS
+        w = self.window
+        p = w.parameters
+        self.assertFalse(w.graph.isEnabled())
+        p.group.button(3).click()
+        self.assertEqual(p.preset, CLOSE)
+        self.assertEqual(p.snapshot(), PRESETS[CLOSE])
+        self.assertEqual(p.advanced.snapshot(), EFFECT_PRESETS[CLOSE])
+        self.assertFalse(p.pitch.snapshot().enabled)
+        self.assertEqual(p.pitch.snapshot().strength, 70)
+        p.group.button(4).click()
+        self.assertEqual(p.preset, HALL)
+        self.assertEqual(p.snapshot(), PRESETS[HALL])
+        self.assertFalse(p.pitch.snapshot().enabled)
+        self.assertIn("立体声长混响", p.sliders[7].toolTip())
+        # 切换预设时保存调整，离开近唱/现场后恢复默认音准
+        p.sliders[0].setValue(p.sliders[0].value() + 1)
+        adjusted = p.snapshot()
+        p.group.button(0).click()
+        self.assertEqual(p.preset, "流行通用")
+        self.assertTrue(p.pitch.snapshot().enabled)
+        self.assertEqual(p.pitch.snapshot().strength, 70)
+        self.assertNotIn("立体声长混响", p.sliders[7].toolTip())
+        p.group.button(4).click()
+        self.assertEqual(p.snapshot(), adjusted)
+        self.assertFalse(p.pitch.snapshot().enabled)
+        with tempfile.TemporaryDirectory() as directory:
+            file = Path(directory) / "demo.wav"
+            file.touch()
+            w.select(file)
+            self.assertTrue(w.graph.isEnabled())
+
     def test_thread_and_cancel(self):
         w = self.window
         background = []

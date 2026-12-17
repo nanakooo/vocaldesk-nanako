@@ -21,6 +21,8 @@ def backend(name, path):
         key = sess.get_inputs()[0].name
         return lambda x: sess.run(None, {key:x})[0]
     if name == "openvino":
+        # 本地推理无需发送使用统计，仅在此子进程内关闭遥测。
+        os.environ["OPENVINO_TELEMETRY_OPTOUT"] = "1"
         import openvino as ov
         core = ov.Core()
         if "CPU" not in core.available_devices:

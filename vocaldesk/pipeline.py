@@ -8,7 +8,7 @@ import tempfile
 import uuid
 
 from . import media, blocks, separate, dsp
-from .settings import Settings, PitchSettings, Effects, EFFECT_PRESETS, CUSTOM
+from .settings import Settings, PitchSettings, Effects, EFFECT_PRESETS, preset_tuning
 
 
 class Cancelled(Exception):
@@ -27,7 +27,7 @@ class Job:
 
     def __post_init__(self):
         if self.tuning is None:
-            object.__setattr__(self,"tuning",PitchSettings(strength=65 if self.preset==CUSTOM else 70))
+            object.__setattr__(self,"tuning",preset_tuning(self.preset))
         if self.effects is None:
             object.__setattr__(self,"effects",EFFECT_PRESETS.get(self.preset,Effects()))
 
@@ -41,7 +41,7 @@ class Result:
     video: bool
 
 
-def run(job, notify, cancelled=lambda: False):
+def run(job, notify, cancelled=lambda: False, *, editor=None):
     last = -1
 
     def report(value, message):
@@ -80,7 +80,32 @@ def run(job, notify, cancelled=lambda: False):
         wav = media.extract(source, info, folder, report)
         model = separate.ensure_model(report)
         separate.separate(wav, folder/"02-vocal.wav", folder/"03-instrumental.wav", model, report)
-        master = blocks.process(folder, job.params, report, job.tuning, job.effects)
+        if not job.keep:
+            # 仅回收本任务自己生成的临时轨道。原媒体始终只读。
+            if wav.parent == folder:
+                wav.unlink(missing_ok=True)
+        if editor is None:
+            master = blocks.process(folder, job.params, report, job.tuning, job.effects, job.preset, release=not job.keep)
+        else:
+            from . import visual_audio
+            score = visual_audio.analyze(folder, report)
+            report(63, "图形化修音 · 等待确认")
+            edits = editor(folder, score)
+            if edits is None:
+                raise Cancelled("已退出图形化修音")
+            report(63,"准备合成音高")
+            tuned = visual_audio.export(folder,score,edits,report)
+            if not job.keep:
+                (folder/"02-vocal.wav").unlink(missing_ok=True)
+            del score, edits
+            def dsp_progress(value,msg):
+                report(67+(value-57)*18/28 if value is not None else None,msg)
+            master = blocks.process(folder,job.params,dsp_progress,job.tuning,job.effects,job.preset,edited=tuned,release=not job.keep)
+            if job.keep:
+                (folder/"settings.json").write_text(json.dumps({
+                    "preset":job.preset,"params":asdict(job.params),"effects":asdict(job.effects),
+                    "tuning":{"mode":"graphical","file":"edits.json"},"source":str(source)
+                },ensure_ascii=False,indent=2),encoding="utf8")
         if info.video:
             peak, wave = media.mux(source, info, master, stage, folder, report)
         else:

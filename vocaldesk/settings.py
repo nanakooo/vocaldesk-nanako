@@ -155,3 +155,23 @@ EFFECT_LABELS = (
     ("并行压缩", "混入强压缩人声，托住轻声细节"),
     ("伴奏动态避让", "演唱时让出伴奏中与咬字重叠的频段"),
 )
+
+CLOSE = "声卡近唱"
+HALL = "空灵现场"
+PRESETS.update({
+    CLOSE: Settings(125, .10, .55, -4.5, 4.5, 7.5, .55, .04, 5.5),
+    HALL: Settings(100, .10, .55, -2.5, 2.5, 6.5, .45, .40, 4.5),
+})
+EFFECT_PRESETS.update({
+    CLOSE: Effects(78, 45, 45, 5, 32, 75),
+    HALL: Effects(65, 35, 35, 5, 20, 25),
+})
+DESCRIPTIONS.update({
+    CLOSE: "近场 · 伴奏额外降低 6 dB，突出贴耳感与气息",
+    HALL: "现场 · 2.6 秒立体声长混响，演唱时收低湿声",
+})
+
+
+def preset_tuning(name):
+    """各内置预设的默认音准设置：近唱与现场默认保留原唱音高。"""
+    return PitchSettings(enabled=name not in (CLOSE, HALL), strength=65 if name == CUSTOM else 70)
