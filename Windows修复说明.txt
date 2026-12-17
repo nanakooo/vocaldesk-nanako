@@ -1,0 +1,29 @@
+﻿VocalDesk · Windows 启动与推理引擎排查
+
+适用环境：Windows 10 / 11 x64，64 位 Python 3.11 或 3.12。
+遇到 onnxruntime_pybind11_state 初始化失败、DLL load failed 或程序无法启动时，按下面步骤排查。
+
+1. 把项目放到有写权限的目录，例如 D:\vocaldesk。路径尽量只用英文和数字。
+   如果旧目录中的虚拟环境已经损坏，请换一个新目录重新安装，不要把旧 .venv 复制过来。
+
+2. 安装或修复 Microsoft Visual C++ 2015-2022 x64 运行库，按安装程序提示重启。
+   微软官方下载：https://aka.ms/vc14/vc_redist.x64.exe
+
+3. FFmpeg 与 FFprobe 默认由 Python 依赖 static-ffmpeg 自动提供，无需单独安装：
+   - 执行 repair.bat 时会自动下载并校验版本；
+   - 如果下载失败或想使用自己的版本，把同一套发行包中的 ffmpeg.exe 和 ffprobe.exe 放进项目的 bin 目录，或加入系统 PATH。
+
+4. 在新目录中双击 repair.bat。首次安装需要联网，会下载约 190 MB 的 FFmpeg 和约 64 MiB 的模型。
+   脚本会创建项目虚拟环境、安装依赖、尝试安装备用引擎 OpenVINO，并用合成音做一次真实模型推理。
+   一个引擎不可用但另一个成功，且最后显示“检查通过”，也可以正常使用。
+   请不要直接双击 main.py。
+
+5. 双击 start.bat 正常启动，也可以把媒体文件拖到 start.bat 上。
+   若 ONNX Runtime 仍无法初始化且 OpenVINO 可用，可双击 start_compatible.bat，强制只用 OpenVINO 分离人声。
+
+6. 如果仍然失败，双击 diagnose.bat，查看同目录 diagnostic.txt 中的错误信息。
+   诊断不需要原视频。公开求助前请注意遮盖日志中的本机用户名和个人路径。
+   若虚拟环境都未创建，请保留 repair.bat 窗口中最先出现的错误。
+
+两个推理后端使用同一份分离模型。程序不会跳过分离，也不会修改原文件。
+不要下载来源不明的单独 DLL，不要向系统目录手工复制 DLL。

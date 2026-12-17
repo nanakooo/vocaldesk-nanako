@@ -1,0 +1,106 @@
+"""与 Qt 解耦的任务入口。只有全部处理成功才发布文件。"""
+from dataclasses import asdict, dataclass
+from pathlib import Path
+from datetime import datetime
+import json
+import shutil
+import tempfile
+import uuid
+
+from . import media, blocks, separate, dsp
+from .settings import Settings, PitchSettings, Effects, EFFECT_PRESETS, CUSTOM
+
+
+class Cancelled(Exception):
+    pass
+
+
+@dataclass(frozen=True)
+class Job:
+    source: Path
+    destination: Path
+    preset: str
+    params: Settings
+    keep: bool = False
+    tuning: PitchSettings | None = None
+    effects: Effects | None = None
+
+    def __post_init__(self):
+        if self.tuning is None:
+            object.__setattr__(self,"tuning",PitchSettings(strength=65 if self.preset==CUSTOM else 70))
+        if self.effects is None:
+            object.__setattr__(self,"effects",EFFECT_PRESETS.get(self.preset,Effects()))
+
+
+@dataclass
+class Result:
+    path: Path
+    cache: Path | None
+    peak: float
+    wave: list
+    video: bool
+
+
+def run(job, notify, cancelled=lambda: False):
+    last = -1
+
+    def report(value, message):
+        nonlocal last
+        if cancelled():
+            raise Cancelled("任务已取消")
+        if message:
+            last = max(last, int(value))
+            notify(last, message)
+
+    report(0, "检查文件与运行环境")
+    job.params.validate()
+    job.tuning.validate()
+    job.effects.validate()
+    source = job.source.resolve()
+    if not source.is_file():
+        raise FileNotFoundError(f"无法找到原文件：{source}")
+    media.binary("ffmpeg")
+    info = media.probe(source)
+    kind = "视频" if info.video else "音频"
+    report(1, f"{kind} · 音轨 {info.audio['index']} · {info.audio['codec_name']} · "
+              f"{info.audio.get('sample_rate', '?')} Hz")
+    dest = job.destination.resolve()
+    dest.mkdir(parents=True, exist_ok=True)
+    stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+    name = f"{source.stem[:64]}_修音_{stamp}_{uuid.uuid4().hex[:6]}"
+    final = dest / (name + media.suffix(source, info))
+    folder = Path(tempfile.mkdtemp(prefix="VocalDesk-", dir=dest))
+    stage = folder / ("output" + final.suffix)
+    try:
+        if job.keep:
+            report(1, f"保留中间缓存 · {folder}")
+            (folder / "settings.json").write_text(json.dumps({
+                "preset": job.preset, "params": asdict(job.params), "tuning": asdict(job.tuning),
+                "effects": asdict(job.effects), "source": str(source)}, ensure_ascii=False, indent=2), encoding="utf8")
+        wav = media.extract(source, info, folder, report)
+        model = separate.ensure_model(report)
+        separate.separate(wav, folder/"02-vocal.wav", folder/"03-instrumental.wav", model, report)
+        master = blocks.process(folder, job.params, report, job.tuning, job.effects)
+        if info.video:
+            peak, wave = media.mux(source, info, master, stage, folder, report)
+        else:
+            report(94, "检查 WAV 母带峰值")
+            peak, wave = blocks.analyze(master)
+            if peak > dsp.CEILING:
+                raise RuntimeError("母带峰值复检未通过")
+            if job.keep:
+                shutil.copyfile(master, stage)
+            else:
+                stage = master
+        report(99, "保存成品")
+        if final.exists():
+            raise FileExistsError("输出文件已存在，请重试")
+        stage.rename(final)
+    finally:
+        if not job.keep:
+            try:
+                shutil.rmtree(folder)
+            except OSError as exc:
+                notify(last, f"未能清理缓存 {folder} · {exc}")
+    notify(100, "修音完成")
+    return Result(final, folder if job.keep else None, peak, wave, bool(info.video))
