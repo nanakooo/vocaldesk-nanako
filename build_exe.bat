@@ -7,7 +7,6 @@ if not exist ".venv\Scripts\python.exe" (
   pause
   exit /b 1
 )
-if /i "%~1"=="lite" goto lite
 echo [1/5] Installing PyInstaller...
 ".venv\Scripts\python.exe" -E -s -m pip install --disable-pip-version-check pyinstaller
 if errorlevel 1 goto failed
@@ -34,26 +33,6 @@ echo [4/5] Running self-test with the built executable...
 if errorlevel 1 goto failed
 echo [5/5] Build complete.
 echo Distribute the whole dist\VocalDesk folder. Users can double-click VocalDesk.exe.
-pause
-exit /b 0
-:lite
-echo [1/4] Installing PyInstaller...
-".venv\Scripts\python.exe" -E -s -m pip install --disable-pip-version-check pyinstaller
-if errorlevel 1 goto failed
-echo [2/4] Building VocalDesk.exe...
-".venv\Scripts\python.exe" -E -s -m PyInstaller --noconfirm --clean --distpath "dist-lite" --workpath "build-lite" VocalDesk.spec
-if errorlevel 1 goto failed
-echo [3/4] Creating lite package without FFmpeg and model...
-if exist "dist\VocalDesk-lite" rmdir /s /q "dist\VocalDesk-lite"
-if not exist "dist" mkdir "dist"
-move "dist-lite\VocalDesk" "dist\VocalDesk-lite" >nul
-if errorlevel 1 goto failed
-if exist "dist-lite" rmdir /s /q "dist-lite"
-echo [4/4] Running self-test with the lite executable...
-"dist\VocalDesk-lite\VocalDesk.exe" --self-test
-if errorlevel 1 goto failed
-echo Build complete.
-echo Distribute the whole dist\VocalDesk-lite folder. FFmpeg and the model are downloaded on first run.
 pause
 exit /b 0
 :failed

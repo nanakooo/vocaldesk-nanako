@@ -50,12 +50,7 @@
 
 ## 免安装版（Windows 可执行程序）
 
-项目可以用 PyInstaller 打包成绿色版 `VocalDesk.exe`：**目标机器无需安装 Python、FFmpeg 或 VC++ 运行库**，解压后双击即用。提供两种打包形式：
-
-- **完整版**（默认）：内置 FFmpeg 与分离模型，解压即用，全程离线。
-- **轻量版**：不包含 FFmpeg 与模型，体积约小 250 MB；首次运行时自动联网下载这两项依赖，之后可离线使用。
-
-### 完整版（离线）
+项目可以用 PyInstaller 打包成绿色版 `VocalDesk.exe`：**目标机器无需安装 Python、FFmpeg 或 VC++ 运行库**，解压后双击即用，全程离线。
 
 打包产物位于 `dist\VocalDesk\`，分发时请把整个文件夹一起压缩或拷贝：
 
@@ -84,29 +79,8 @@ VocalDesk/
 
 - **VC++ 运行库**：打包时会把 `MSVCP140.dll`、`MSVCP140_1.dll`、`MSVCP140_2.dll`、`VCRUNTIME140.dll`、`VCRUNTIME140_1.dll` 一并放入 `_internal/`，并替换掉 PyQt6 自带的旧版运行库，因此目标机器不需要安装 VC++ Redistributable。
 - **架构保持**：打包后没有独立解释器进程，推理子进程通过 `VocalDesk.exe --infer-child` 复用自身入口，仍然与 Qt 播放器进程隔离；主引擎不可用时照常切换 OpenVINO。
-- **发布建议**：`build/`、`build-lite/`、`dist/` 与 `dist-lite/` 已在 `.gitignore` 中排除。请把 `dist\VocalDesk\`（或轻量版 `dist\VocalDesk-lite\`）压缩为 ZIP 上传到 GitHub Releases，不要把几百 MB 的产物提交进仓库。
+- **发布建议**：`build/` 与 `dist/` 已在 `.gitignore` 中排除。请把 `dist\VocalDesk\` 压缩为 ZIP 上传到 GitHub Releases，不要把几百 MB 的产物提交进仓库。
 - **平台说明**：当前只提供 Windows 打包配置；macOS / Linux 需在对应系统上用 PyInstaller 另行打包。
-
-### 轻量版（不含 FFmpeg 与模型）
-
-如果不想随包分发 FFmpeg 与模型权重（或想减小发布体积），可以构建轻量版：
-
-```powershell
-.\build_exe.bat lite
-```
-
-产物位于 `dist\VocalDesk-lite\`，只包含 `VocalDesk.exe` 与 `_internal\`（约 390 MB）：
-
-```text
-VocalDesk-lite/
-├── VocalDesk.exe          # 双击启动，控制台窗口会自动隐藏
-└── _internal/             # Python 运行时、PyQt6、ONNX Runtime、OpenVINO、VC++ 运行库与程序资源
-```
-
-- **首次运行**：需要联网。程序会先下载 FFmpeg 与 FFprobe（约 190 MB，解压到 `%USERPROFILE%\.vocaldesk\bin\win32\`），再下载人声分离模型（约 64 MiB，保存到 `%USERPROFILE%\.vocaldesk\models\`）。下载完成后即可断网使用，后续启动不会再联网。
-- **离线部署**：也可以提前把 `ffmpeg.exe`、`ffprobe.exe` 放进 `VocalDesk-lite\bin\`，把 `UVR-MDX-NET-Voc_FT.onnx` 放进 `VocalDesk-lite\models\`，程序会优先使用这些本地文件。
-- **其他行为**：界面、功能、自检命令（`.\VocalDesk-lite\VocalDesk.exe --self-test`）与完整版一致；用户缓存目录同样可通过 `VOCALDESK_HOME` 修改。
-- **构建说明**：`build_exe.bat lite` 使用独立的 `build-lite/` 与 `dist-lite/` 目录，不会覆盖已有的完整版 `dist\VocalDesk\`。两种打包共用 `VocalDesk.spec`。
 
 ## 快速开始
 
@@ -277,7 +251,7 @@ vocaldesk/
 ├── requirements.txt           # 主依赖（PyQt6、NumPy、SciPy、SoundFile、ONNX Runtime、static-ffmpeg）
 ├── requirements-fallback.txt  # 备用推理引擎（OpenVINO CPU）
 ├── VocalDesk.spec             # PyInstaller 打包配置
-├── build_exe.bat              # Windows 一键打包为免安装 exe（加 lite 参数构建轻量版）
+├── build_exe.bat              # Windows 一键打包为免安装 exe
 ├── repair.bat / install.bat   # Windows 一键安装、下载依赖与自检（--lean 跳过备用引擎）
 ├── install_lean.bat           # 仅安装主引擎的轻量安装入口
 ├── start.bat                  # Windows 启动脚本（可拖入媒体文件）
@@ -306,8 +280,7 @@ vocaldesk/
 ├── docs/                      # 界面截图
 ├── bin/                       # 可选：手动放置 ffmpeg / ffprobe，优先级高于 static-ffmpeg
 ├── models/                    # 可选：手动放置 UVR-MDX-NET-Voc_FT.onnx
-├── dist/VocalDesk/            # 完整版打包产物（不提交到仓库，见 build_exe.bat）
-└── dist/VocalDesk-lite/       # 轻量版打包产物（不含 FFmpeg 与模型，见 build_exe.bat lite）
+└── dist/VocalDesk/            # 打包产物（不提交到仓库，见 build_exe.bat）
 ```
 
 ## 技术架构
@@ -395,7 +368,7 @@ vocaldesk/
 | 图形化试听没变化 | 先点「修准当前句」或手动拖动音符；编辑器只播放当前句的独立人声，不含伴奏和后续音色处理。已很准的音符自动修正幅度很小，请检查音频输出设备。 |
 | 图形化路径为什么没有应用自动纠音 | 图形化路径使用编辑器中的音高结果，主窗口「自动纠正跑调」只对「开始修音」的一键路径生效；想整体自动修正可在编辑器中点「全曲自动修音」。 |
 | 想找回图形化编辑 | 勾选「保留中间缓存」后会留下 `pitch-hz.npy`、`edits.json`、`settings.json` 和分轨，供分析与复查；目前不提供跨会话工程导入。 |
-| 免安装版 exe 还需要联网吗 | 完整版不需要，FFmpeg 与模型已内置于 `bin/` 和 `models/`，断网也能处理。轻量版（`dist\VocalDesk-lite\`）首次运行需要联网下载 FFmpeg 与模型，下载完成后即可断网使用。 |
+| 免安装版 exe 还需要联网吗 | 不需要。FFmpeg 与模型已内置于 `bin/` 和 `models/`，断网也能处理。 |
 | 免安装版被杀毒软件拦截或启动稍慢 | 程序未做代码签名，PyInstaller 打包的程序偶尔会被安全软件误报，添加信任即可。首次启动需要解压运行时到内存，比后续启动慢几秒。 |
 
 ## 测试与二次开发
@@ -429,6 +402,6 @@ VOCALDESK_FULL=1 .venv/bin/python -m unittest discover -s tests -v
 
 - 本项目源代码以 [MIT License](LICENSE) 发布。
 - 人声分离模型 `UVR-MDX-NET-Voc_FT.onnx` 来自 UVR 社区公开模型仓库（[TRvlvr/model_repo](https://github.com/TRvlvr/model_repo)），**不随本仓库分发**，由程序在首次运行时下载。模型权重的使用与再分发受其原作者及训练数据集的许可约束，与本项目代码许可相互独立。
-- **FFmpeg / FFprobe** 不随本仓库分发，由 [static-ffmpeg](https://pypi.org/project/static-ffmpeg/)（MIT 许可）在首次运行时从 [zackees/ffmpeg_bins](https://github.com/zackees/ffmpeg_bins) 下载 gyan.dev 的 FFmpeg 8.0 静态构建；其许可（LGPL/GPL，取决于构建方式）由使用者自行遵守。完整版免安装包内置的 FFmpeg 同样遵循该许可；轻量版免安装包不包含 FFmpeg，首次运行时下载。
+- **FFmpeg / FFprobe** 不随本仓库分发，由 [static-ffmpeg](https://pypi.org/project/static-ffmpeg/)（MIT 许可）在首次运行时从 [zackees/ffmpeg_bins](https://github.com/zackees/ffmpeg_bins) 下载 gyan.dev 的 FFmpeg 8.0 静态构建；其许可（LGPL/GPL，取决于构建方式）由使用者自行遵守。免安装包内置的 FFmpeg 同样遵循该许可。
 - **Microsoft Visual C++ 运行库**（`MSVCP140.dll`、`MSVCP140_1.dll`、`MSVCP140_2.dll`、`VCRUNTIME140.dll`、`VCRUNTIME140_1.dll`）属于微软可再分发组件，免安装版将其随程序附带，目标机器无需单独安装。
 - 其余依赖（PyQt6、NumPy、SciPy、SoundFile、ONNX Runtime、OpenVINO、static-ffmpeg）遵循各自的开源许可。
