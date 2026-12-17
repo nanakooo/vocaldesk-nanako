@@ -11,7 +11,7 @@ import time
 
 import soundfile as sf
 
-from .settings import ROOT, SR
+from .settings import FROZEN, HOME, ROOT, SR
 from .blocks import analyze
 from .dsp import CEILING
 
@@ -26,7 +26,15 @@ def bundled(tool):
     except ImportError:
         return None, "未安装 static-ffmpeg"
     try:
-        ffmpeg, ffprobe = run.get_or_fetch_platform_executables_else_raise()
+        if FROZEN:
+            # 免安装版的程序目录可能不可写，FFmpeg 与锁文件放到用户缓存目录，与模型保持一致。
+            home_bin = HOME / "bin"
+            home_bin.mkdir(parents=True, exist_ok=True)
+            run.LOCK_FILE = str(home_bin / "lock.file")
+            folder = str(home_bin / run.get_platform_key())
+            ffmpeg, ffprobe = run.get_or_fetch_platform_executables_else_raise(download_dir=folder)
+        else:
+            ffmpeg, ffprobe = run.get_or_fetch_platform_executables_else_raise()
     except Exception as exc:  # 网络、权限或平台不支持
         return None, f"static-ffmpeg 获取失败：{exc}"
     path = ffmpeg if tool == "ffmpeg" else ffprobe
@@ -41,9 +49,11 @@ def binary(name):
     if not found and name in ("ffmpeg", "ffprobe"):
         found, reason = bundled(name)
         if not found:
-            raise FileNotFoundError(
-                f"找不到 {name}。请联网后重试，或执行 pip install -r requirements.txt 安装 "
-                f"static-ffmpeg；也可手动将 FFmpeg 与 FFprobe 放到 bin 或加入 PATH。{reason}")
+            hint = ("请联网后重试，或手动将 FFmpeg 与 FFprobe 放到程序目录的 bin 文件夹或加入 PATH。"
+                    if FROZEN else
+                    "请联网后重试，或执行 pip install -r requirements.txt 安装 static-ffmpeg；"
+                    "也可手动将 FFmpeg 与 FFprobe 放到 bin 或加入 PATH。")
+            raise FileNotFoundError(f"找不到 {name}。{hint}{reason}")
     if not found:
         raise FileNotFoundError(f"找不到 {name}。请将 FFmpeg 与 FFprobe 放到 bin 或加入 PATH。")
     return found

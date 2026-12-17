@@ -12,7 +12,9 @@ VocalDesk-*/
 
 # 打包产物
 build/
+build-lite/
 dist/
+dist-lite/
 
 # 本地模型与便携二进制（体积较大，运行时自动下载或由用户自行放置）
 *.onnx
