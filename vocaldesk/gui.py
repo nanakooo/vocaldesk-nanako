@@ -7,9 +7,10 @@ from pathlib import Path
 from PyQt6.QtCore import Qt, QUrl, QTimer, pyqtSlot
 from PyQt6.QtGui import QDesktopServices
 from PyQt6.QtWidgets import (QApplication, QButtonGroup, QCheckBox, QFileDialog, QFrame,
-                             QTabWidget, QComboBox, QGridLayout, QHBoxLayout, QLabel, QLineEdit, QMainWindow,
-                             QMessageBox, QPlainTextEdit, QProgressBar, QPushButton,
-                             QScrollArea, QSlider, QVBoxLayout, QWidget)
+                             QTabWidget, QComboBox, QGridLayout, QHBoxLayout, QInputDialog,
+                             QLabel, QLineEdit, QMainWindow, QMessageBox, QPlainTextEdit,
+                             QProgressBar, QPushButton, QScrollArea, QSlider, QVBoxLayout,
+                             QWidget)
 
 from .settings import Settings, PRESETS, SPECS, compressor_params
 from .settings import PitchSettings, SCALES, ROOT_NOTES, RESOURCE
@@ -106,7 +107,9 @@ class PitchPanel(QFrame):
         self.percent.setEnabled(active)
 
     def restore(self):
-        opts = PitchSettings()
+        self.apply(PitchSettings())
+
+    def apply(self, opts):
         self.enabled.setChecked(opts.enabled)
         self.mode.setCurrentText(opts.scale)
         self.root.setCurrentIndex(opts.root)
@@ -252,13 +255,33 @@ class Parameters(QFrame):
         layout.setSpacing(6)
         self.reset = button("恢复默认", self.restore_all, "text")
         layout.addLayout(row(label("人声调校", "head"), None, self.reset))
+        # 每个预设各自保存一份当前调校（基础参数 + 进阶效果），切换菜单时先存后取。
+        self.states = {name: (PRESETS[name], EFFECT_PRESETS[name]) for name in PRESETS}
+        self.defaults = dict(self.states)
+        self.descriptions = dict(DESCRIPTIONS)
+        self.custom_names = []
+        self.buttons = {}
+        self.next_id = len(PRESETS)
         self.group = QButtonGroup(self)
-        options = QHBoxLayout()
+        self.preset_bar = QHBoxLayout()
+        self.preset_bar.setSpacing(6)
         for i, name in enumerate(PRESETS):
             b = QPushButton(name)
             b.setCheckable(True)
             self.group.addButton(b, i)
-            options.addWidget(b)
+            self.buttons[name] = b
+            self.preset_bar.addWidget(b)
+        self.add_button = button("新建", self.prompt_add, "text")
+        self.add_button.setToolTip("把当前基础参数和进阶效果保存为新的自定义参数项")
+        self.remove_button = button("删除", self.prompt_delete, "text")
+        self.remove_button.setToolTip("删除当前自定义参数项，内置预设不可删除")
+        self.remove_button.setEnabled(False)
+        options = QHBoxLayout()
+        options.setSpacing(6)
+        options.addLayout(self.preset_bar)
+        options.addStretch(1)
+        options.addWidget(self.add_button)
+        options.addWidget(self.remove_button)
         self.group.button(0).setChecked(True)
         self.group.buttonClicked.connect(self.restore)
         layout.addLayout(options)
@@ -325,8 +348,25 @@ class Parameters(QFrame):
         self.restore()
 
     def restore_all(self):
+        """恢复当前预设的出厂参数，并清除本次会话中对该预设的临时调整。"""
         self.pitch.restore()
-        self.restore()
+        name = self.preset
+        self.states[name] = self.defaults[name]
+        self.reference.invalidate()
+        self.apply_state(self.states[name])
+        if name == CUSTOM:
+            self.pitch.restore()
+            self.pitch.amount.setValue(65)
+        self.description.setText(self.descriptions[name])
+        self.previous_preset = name
+        self.remove_button.setEnabled(name in self.custom_names)
+
+    def capture(self):
+        return self.snapshot(), self.advanced.snapshot()
+
+    def apply_state(self, state):
+        self.set_basic(state[0])
+        self.advanced.fill(state[1])
 
     def snap(self, index):
         self.reference.invalidate()
@@ -344,16 +384,88 @@ class Parameters(QFrame):
             self.detail.setText(f"压缩阈值 {threshold:.1f} dB   ·   比例 {ratio:.2f}∶1   ·   补偿 +{makeup:.2f} dB")
 
     def restore(self):
-        self.description.setText(DESCRIPTIONS[self.preset])
+        current = self.preset
+        # 离开一个预设前，把刚刚调整的基础参数和进阶效果存回该预设。
+        if self.previous_preset and self.previous_preset != current and self.previous_preset in self.states:
+            self.states[self.previous_preset] = self.capture()
+        self.description.setText(self.descriptions[current])
         self.reference.invalidate()
-        self.set_basic(PRESETS[self.preset])
-        self.advanced.fill(EFFECT_PRESETS[self.preset])
-        if self.preset == CUSTOM:
+        self.apply_state(self.states[current])
+        if current == CUSTOM:
             self.pitch.restore()
             self.pitch.amount.setValue(65)
         elif self.previous_preset == CUSTOM and self.pitch.snapshot() == PitchSettings(strength=65):
             self.pitch.restore()
-        self.previous_preset = self.preset
+        self.previous_preset = current
+        self.remove_button.setEnabled(current in self.custom_names)
+
+    def unique_name(self):
+        index = 1
+        while f"自定义 {index}" in self.states:
+            index += 1
+        return f"自定义 {index}"
+
+    def add_custom(self, name):
+        """把当前参数保存为一个新的自定义参数项，并选中它。"""
+        name = (name or "").strip()
+        if not name or len(name) > 12 or name in self.states:
+            return False
+        state = self.capture()
+        self.states[name] = state
+        self.defaults[name] = state
+        self.descriptions[name] = "自定义参数项，切换预设时会自动保存调整"
+        self.custom_names.append(name)
+        b = QPushButton(name)
+        b.setCheckable(True)
+        self.group.addButton(b, self.next_id)
+        self.next_id += 1
+        self.buttons[name] = b
+        self.preset_bar.addWidget(b)
+        b.setChecked(True)
+        # 新预设的初始值就是当前界面状态，无需重新填值，也不会改动当前音准设置。
+        self.previous_preset = name
+        self.description.setText(self.descriptions[name])
+        self.reference.invalidate()
+        self.remove_button.setEnabled(True)
+        return True
+
+    def prompt_add(self):
+        text, ok = QInputDialog.getText(self, "新建自定义参数项", "名称（最多 12 个字符）：",
+                                        text=self.unique_name())
+        if not ok:
+            return
+        if not self.add_custom(text):
+            QMessageBox.information(self, "无法添加", "名称为空、超过 12 个字符或与现有预设重名。")
+
+    def remove_custom(self, name=None):
+        """删除自定义参数项；内置预设返回 False。"""
+        name = name or self.preset
+        if name not in self.custom_names:
+            return False
+        if name == self.preset:
+            fallback = self.group.button(0)
+            fallback.setChecked(True)
+            self.restore()
+        b = self.buttons.pop(name)
+        self.group.removeButton(b)
+        self.preset_bar.removeWidget(b)
+        b.deleteLater()
+        self.custom_names.remove(name)
+        self.states.pop(name, None)
+        self.defaults.pop(name, None)
+        self.descriptions.pop(name, None)
+        if self.previous_preset == name:
+            self.previous_preset = self.preset
+        self.remove_button.setEnabled(self.preset in self.custom_names)
+        return True
+
+    def prompt_delete(self):
+        name = self.preset
+        if name not in self.custom_names:
+            return
+        answer = QMessageBox.question(self, "删除自定义参数项", f"确定删除「{name}」吗？")
+        if answer == QMessageBox.StandardButton.Yes:
+            self.remove_custom(name)
 
     def set_basic(self, values):
         for i, (value, spec, slider) in enumerate(zip(astuple(values), SPECS, self.sliders)):

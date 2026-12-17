@@ -86,6 +86,72 @@ class WindowTests(unittest.TestCase):
         self.assertIsNone(p.reference.match)
         self.assertFalse(p.reference.apply.isEnabled())
 
+    def test_preset_switch_keeps_adjustments(self):
+        panel = self.window.parameters
+        panel.sliders[0].setValue(panel.sliders[0].value() + 2)
+        panel.advanced.effects[0].setValue(30)
+        adjusted_basic = panel.snapshot()
+        adjusted_effects = panel.advanced.snapshot()
+        self.assertNotEqual(adjusted_basic, PRESETS["流行通用"])
+        panel.group.button(1).click()
+        self.assertEqual(panel.snapshot(), PRESETS["网感歌手"])
+        self.assertEqual(panel.advanced.snapshot().exciter, 0)
+        panel.group.button(0).click()
+        self.assertEqual(panel.snapshot(), adjusted_basic)
+        self.assertEqual(panel.advanced.snapshot(), adjusted_effects)
+        panel.reset.click()
+        self.assertEqual(panel.snapshot(), PRESETS["流行通用"])
+        self.assertEqual(panel.advanced.snapshot().exciter, 0)
+
+    def test_custom_preset_add_and_delete(self):
+        from PyQt6.QtWidgets import QMessageBox
+        panel = self.window.parameters
+        self.assertFalse(panel.remove_button.isEnabled())
+        self.assertEqual(panel.unique_name(), "自定义 1")
+        panel.sliders[2].setValue(panel.sliders[2].value() + 1)
+        panel.advanced.effects[1].setValue(25)
+        self.assertTrue(panel.add_custom("我的预设"))
+        self.assertEqual(panel.preset, "我的预设")
+        self.assertTrue(panel.remove_button.isEnabled())
+        saved_basic = panel.snapshot()
+        saved_effects = panel.advanced.snapshot()
+        # 切换菜单后回到自定义项，之前的调整仍在
+        panel.group.button(1).click()
+        self.assertEqual(panel.snapshot(), PRESETS["网感歌手"])
+        panel.buttons["我的预设"].click()
+        self.assertEqual(panel.snapshot(), saved_basic)
+        self.assertEqual(panel.advanced.snapshot(), saved_effects)
+        # 继续调整后切换仍会保存，恢复默认回到创建时的参数
+        panel.sliders[0].setValue(panel.sliders[0].value() + 1)
+        changed = panel.snapshot()
+        panel.group.button(0).click()
+        panel.buttons["我的预设"].click()
+        self.assertEqual(panel.snapshot(), changed)
+        panel.reset.click()
+        self.assertEqual(panel.snapshot(), saved_basic)
+        # 非法名称与内置预设保护
+        self.assertFalse(panel.add_custom(""))
+        self.assertFalse(panel.add_custom("我的预设"))
+        self.assertFalse(panel.add_custom("1234567890123"))
+        panel.group.button(0).click()
+        self.assertFalse(panel.remove_custom("流行通用"))
+        self.assertFalse(panel.remove_custom("自定义"))
+        # 通过按钮新建与删除
+        with patch("vocaldesk.gui.QInputDialog.getText", return_value=("界面预设", True)):
+            panel.add_button.click()
+        self.assertIn("界面预设", panel.buttons)
+        self.assertEqual(panel.preset, "界面预设")
+        with patch("vocaldesk.gui.QMessageBox.question", return_value=QMessageBox.StandardButton.Yes):
+            panel.remove_button.click()
+        self.assertNotIn("界面预设", panel.buttons)
+        self.assertEqual(panel.preset, "流行通用")
+        self.assertFalse(panel.remove_button.isEnabled())
+        # 删除当前自定义项
+        panel.buttons["我的预设"].click()
+        self.assertTrue(panel.remove_custom())
+        self.assertNotIn("我的预设", panel.buttons)
+        self.assertEqual(panel.preset, "流行通用")
+
     def test_thread_and_cancel(self):
         w = self.window
         background = []
