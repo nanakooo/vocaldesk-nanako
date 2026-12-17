@@ -2,6 +2,7 @@
 """PyInstaller 打包配置。用法：pyinstaller --noconfirm --clean VocalDesk.spec"""
 import os
 from pathlib import Path
+import shutil
 import sys
 
 from PyInstaller.utils.hooks import collect_all
@@ -15,9 +16,11 @@ datas = [
 binaries = []
 
 # 随程序分发 VC++ 运行库，目标机器无需安装 VC++ Redistributable。
+RUNTIME_DLLS = ("MSVCP140.dll", "MSVCP140_1.dll", "MSVCP140_2.dll",
+                "VCRUNTIME140.dll", "VCRUNTIME140_1.dll")
 if sys.platform == "win32":
     system32 = Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32"
-    for dll in ("MSVCP140.dll", "MSVCP140_1.dll", "VCRUNTIME140.dll", "VCRUNTIME140_1.dll"):
+    for dll in RUNTIME_DLLS:
         path = system32 / dll
         if path.is_file():
             binaries.append((str(path), "."))
@@ -77,3 +80,13 @@ coll = COLLECT(
     upx_exclude=[],
     name="VocalDesk",
 )
+
+# PyQt6 的 Qt6/bin 自带旧版 VC++ 运行库（14.26），而 PyInstaller 会把该目录加入 DLL 搜索路径，
+# 导致推理子进程加载到旧版 MSVCP140 后 onnxruntime 初始化失败。统一替换为新版运行库。
+if sys.platform == "win32":
+    qt_bin = Path(DISTPATH) / "VocalDesk" / "_internal" / "PyQt6" / "Qt6" / "bin"
+    if qt_bin.is_dir():
+        for dll in RUNTIME_DLLS:
+            src, dst = system32 / dll, qt_bin / dll
+            if dst.exists() and src.is_file():
+                shutil.copy2(src, dst)
