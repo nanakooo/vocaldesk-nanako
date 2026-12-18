@@ -6,8 +6,8 @@ from pathlib import Path
 
 from PyQt6.QtCore import Qt, QUrl, QTimer, pyqtSlot
 from PyQt6.QtGui import QDesktopServices
-from PyQt6.QtWidgets import (QApplication, QButtonGroup, QCheckBox, QFileDialog, QFrame,
-                             QTabWidget, QComboBox, QGridLayout, QHBoxLayout, QInputDialog,
+from PyQt6.QtWidgets import (QApplication, QButtonGroup, QCheckBox, QDoubleSpinBox, QFileDialog, QFrame,
+                             QSpinBox, QTabWidget, QComboBox, QGridLayout, QHBoxLayout, QInputDialog,
                              QLabel, QLineEdit, QMainWindow, QMessageBox, QPlainTextEdit,
                              QProgressBar, QPushButton, QScrollArea, QSlider, QVBoxLayout,
                              QWidget)
@@ -15,6 +15,7 @@ from PyQt6.QtWidgets import (QApplication, QButtonGroup, QCheckBox, QFileDialog,
 from .settings import Settings, PRESETS, SPECS, compressor_params
 from .settings import PitchSettings, SCALES, ROOT_NOTES, RESOURCE
 from .settings import EFFECT_LABELS, EFFECT_PRESETS, Effects, CUSTOM, DESCRIPTIONS, CLOSE, HALL, preset_tuning
+from .settings import Rack, Band, RACK_LABELS, RACK_PRESETS, CRYSTAL, SOFT
 from .worker import Worker
 from .player import Player
 
@@ -158,6 +159,98 @@ class EffectPanel(QWidget):
         return Effects(*(s.value() for s in self.effects))
 
 
+class RackPanel(QWidget):
+    """同一份参数快照供两个修音入口使用，插件关闭时完整旁通。"""
+    def __init__(self, invalidate):
+        super().__init__()
+        self.knobs = {}
+        self.eq = []
+        box = QVBoxLayout(self)
+        box.setContentsMargins(1, 4, 1, 0)
+        box.setSpacing(4)
+        self.bypass = QCheckBox("旁通本页")
+        self.bypass.toggled.connect(invalidate)
+        self.bypass.setToolTip("暂时关闭录音室所有效果，不清空设置。原有基础与进阶效果继续生效。")
+        self.master = QComboBox()
+        self.master.addItem("关闭", 0)
+        for n in range(-20, -9):
+            self.master.addItem(f"{n} LUFS", n)
+        self.master.setToolTip("整首 K 加权测量，最多提升 8 dB，限制采样间峰值，实际响度可能低于目标。")
+        self.master.currentIndexChanged.connect(invalidate)
+        box.addLayout(row(self.bypass, None, label("智能母带", "val"), self.master))
+        self.pages = QTabWidget()
+        self.pages.setDocumentMode(True)
+        self.bypass.toggled.connect(self.pages.setDisabled)
+        self.bypass.toggled.connect(self.master.setDisabled)
+        box.addWidget(self.pages, 1)
+        for title, keys in [("净化与音色", list(RACK_LABELS)[:6]), ("多段压缩", list(RACK_LABELS)[6:])]:
+            page = QWidget()
+            self.pages.addTab(page, title)
+            section = QVBoxLayout(page)
+            section.setSpacing(4)
+            section.setContentsMargins(3, 8, 3, 0)
+            for key in keys:
+                caption, hint = RACK_LABELS[key]
+                slider = StepSlider(Qt.Orientation.Horizontal)
+                slider.setRange(0, 100)
+                slider.setToolTip(hint)
+                slider.setAccessibleName(caption)
+                val = label("0%", "val")
+                val.setFixedWidth(48)
+                val.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+                slider.valueChanged.connect(lambda v, w=val: w.setText(f"{v}%"))
+                slider.valueChanged.connect(invalidate)
+                self.knobs[key] = slider
+                name = label(caption)
+                name.setFixedWidth(88)
+                section.addLayout(row(name, slider, val))
+                tip = label(hint, "sub")
+                tip.setWordWrap(True)
+                section.addWidget(tip)
+                section.addStretch(1)
+        eq = QWidget()
+        self.pages.addTab(eq, "参数均衡器")
+        stack = QVBoxLayout(eq)
+        grid = QGridLayout()
+        for j, s in enumerate(["频段", "频率 Hz", "增益 dB", "宽度 Q"]):
+            grid.addWidget(label(s, "val"), 0, j)
+        for k in range(4):
+            grid.addWidget(label(str(k + 1)), k + 1, 0)
+            widgets = []
+            for j, (lo, hi, inc) in enumerate([(60, 16000, 10), (-9, 9, .5), (.3, 5, .1)]):
+                w = QDoubleSpinBox() if j else QSpinBox()
+                if j:
+                    w.setDecimals(1)
+                w.setRange(lo, hi)
+                w.setSingleStep(inc)
+                w.setMinimumWidth(82)
+                w.setAccessibleName(f"频段 {k + 1} " + ["频率", "增益", "Q 值"][j])
+                w.valueChanged.connect(invalidate)
+                grid.addWidget(w, k + 1, j + 1)
+                widgets.append(w)
+            self.eq.append(widgets)
+        stack.addLayout(grid)
+        stack.addWidget(label("增益为 0 时关闭该段。Q 越大，调整的频率范围越窄。", "sub"))
+        stack.addStretch()
+        box.addLayout(row(label("吸气抑制控制换气声，气声增强只提亮演唱细节。", "sub"),
+                          None, button("本页归零", lambda: self.fill(Rack()), "text")))
+
+    def fill(self, r):
+        self.bypass.setChecked(False)
+        self.master.setCurrentIndex(self.master.findData(r.target))
+        for k, w in self.knobs.items():
+            w.setValue(getattr(r, k))
+        for band, widgets in zip(r.bands, self.eq):
+            for v, w in zip(astuple(band), widgets):
+                w.setValue(v)
+
+    def snapshot(self):
+        if self.bypass.isChecked():
+            return Rack()
+        bands = tuple(Band(*(w.value() for w in widgets)) for widgets in self.eq)
+        return Rack(**{k: w.value() for k, w in self.knobs.items()}, bands=bands, target=self.master.currentData())
+
+
 class ReferencePanel(QWidget):
     def __init__(self, parameters):
         super().__init__()
@@ -255,8 +348,9 @@ class Parameters(QFrame):
         layout.setSpacing(6)
         self.reset = button("恢复默认", self.restore_all, "text")
         layout.addLayout(row(label("人声调校", "head"), None, self.reset))
-        # 每个预设各自保存一份当前调校（基础参数 + 进阶效果），切换菜单时先存后取。
-        self.states = {name: (PRESETS[name], EFFECT_PRESETS[name]) for name in PRESETS}
+        # 每个预设各自保存一份当前调校（基础参数 + 进阶效果 + 录音室），切换菜单时先存后取。
+        self.states = {name: (PRESETS[name], EFFECT_PRESETS[name], RACK_PRESETS.get(name, Rack()))
+                       for name in PRESETS}
         self.defaults = dict(self.states)
         self.descriptions = dict(DESCRIPTIONS)
         self.custom_names = []
@@ -302,8 +396,10 @@ class Parameters(QFrame):
         basics.setSpacing(4)
         self.reference = ReferencePanel(self)
         self.advanced = EffectPanel(self.reference.invalidate)
+        self.rack = RackPanel(self.reference.invalidate)
         self.tabs.addTab(base,"基础调音")
         self.tabs.addTab(self.advanced,"进阶效果")
+        self.tabs.addTab(self.rack,"录音室")
         self.tabs.addTab(self.reference,"参考匹配")
         self.pitch = PitchPanel()
         basics.addWidget(self.pitch)
@@ -359,7 +455,7 @@ class Parameters(QFrame):
         self.states[name] = self.defaults[name]
         self.reference.invalidate()
         self.apply_state(self.states[name])
-        if name in (CUSTOM, CLOSE, HALL):
+        if name in (CUSTOM, CLOSE, HALL, SOFT, CRYSTAL):
             self.pitch.apply(preset_tuning(name))
         self.description.setText(self.descriptions[name])
         self.previous_preset = name
@@ -367,11 +463,12 @@ class Parameters(QFrame):
         self.update_hints()
 
     def capture(self):
-        return self.snapshot(), self.advanced.snapshot()
+        return self.snapshot(), self.advanced.snapshot(), self.rack.snapshot()
 
     def apply_state(self, state):
         self.set_basic(state[0])
         self.advanced.fill(state[1])
+        self.rack.fill(state[2])
 
     def snap(self, index):
         self.reference.invalidate()
@@ -396,9 +493,9 @@ class Parameters(QFrame):
         self.description.setText(self.descriptions[current])
         self.reference.invalidate()
         self.apply_state(self.states[current])
-        if current in (CUSTOM, CLOSE, HALL):
+        if current in (CUSTOM, CLOSE, HALL, SOFT, CRYSTAL):
             self.pitch.apply(preset_tuning(current))
-        elif self.previous_preset in (CUSTOM, CLOSE, HALL) and self.pitch.snapshot() == preset_tuning(self.previous_preset):
+        elif self.previous_preset in (CUSTOM, CLOSE, HALL, SOFT, CRYSTAL) and self.pitch.snapshot() == preset_tuning(self.previous_preset):
             self.pitch.restore()
         self.previous_preset = current
         self.remove_button.setEnabled(current in self.custom_names)
@@ -682,7 +779,7 @@ class MainWindow(QMainWindow):
         self.cancel.setEnabled(True)
         self.status.setText("正在加载处理模块")
         job = dict(source=self.source,params=self.parameters.snapshot(),
-                   effects=self.parameters.advanced.snapshot())
+                   effects=self.parameters.advanced.snapshot(),rack=self.parameters.rack.snapshot())
         if matching:
             job.update(reference=self.parameters.reference.path, preset=self.parameters.preset)
         else:

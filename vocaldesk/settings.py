@@ -158,20 +158,85 @@ EFFECT_LABELS = (
 
 CLOSE = "声卡近唱"
 HALL = "空灵现场"
+CRYSTAL = "水晶通透"
+SOFT = "成全 · 柔亮"
 PRESETS.update({
     CLOSE: Settings(125, .10, .55, -4.5, 4.5, 7.5, .55, .04, 5.5),
     HALL: Settings(100, .10, .55, -2.5, 2.5, 6.5, .45, .40, 4.5),
+    CRYSTAL: Settings(80, .10, .35, 0., .5, 7.5, .50, .06, 1.),
+    SOFT: Settings(80, .10, .35, 1., -.5, 2.5, .40, .08, -1.),
 })
 EFFECT_PRESETS.update({
     CLOSE: Effects(78, 45, 45, 5, 32, 75),
     HALL: Effects(65, 35, 35, 5, 20, 25),
+    CRYSTAL: Effects(55, 25, 35, 10, 20, 15),
+    SOFT: Effects(32, 25, 30, 8, 18, 12),
 })
 DESCRIPTIONS.update({
     CLOSE: "近场 · 伴奏额外降低 6 dB，突出贴耳感与气息",
     HALL: "现场 · 2.6 秒立体声长混响，演唱时收低湿声",
+    CRYSTAL: "空气感明显，声音集中，适合偏暗的人声",
+    SOFT: "柔化齿音与吸气，突出中低频和轻唱细节",
 })
+
+
+@dataclass(frozen=True)
+class Band:
+    hz: int
+    db: float
+    q: float
+
+    def validate(self):
+        if not (60 <= self.hz <= 16000 and -9 <= self.db <= 9 and .3 <= self.q <= 5):
+            raise ValueError("均衡器参数超出范围")
+
+
+RACK_LABELS = {
+    "inhale": ("吸气抑制", "识别句间持续的弱噪声，保留换气，不切断整段"),
+    "silk": ("加强去齿音", "在音色处理后动态收住嘶声，和基础去齿音独立"),
+    "air": ("空气感", "提升 10–14 kHz 光泽，避开尖锐辅音"),
+    "breath": ("气声增强", "突出有音高的轻唱细节，不直接放大换气"),
+    "focus": ("人声聚焦", "收窄人声与混响的左右宽度，伴奏不变"),
+    "stable": ("长音稳定", "抑制持续音漂移。一键模式需开启纠音，图形模式只作用于自动块"),
+    "low": ("低频压缩", "约 250 Hz 以下，控制近讲隆隆声"),
+    "middle": ("中频压缩", "约 250 Hz 至 4 kHz，稳定字句"),
+    "high": ("高频压缩", "约 4 kHz 以上，控制突出的辅音"),
+}
+
+
+@dataclass(frozen=True)
+class Rack:
+    """录音室参数。默认构造为完全旁通，保证旧的脚本调用结果不变。"""
+    inhale: int = 0
+    silk: int = 0
+    air: int = 0
+    breath: int = 0
+    focus: int = 0
+    low: int = 0
+    middle: int = 0
+    high: int = 0
+    stable: int = 0
+    bands: tuple = (Band(300, 0, 1), Band(2000, 0, 1.2), Band(4100, 0, 1.4), Band(10800, 0, 1.7))
+    target: int = 0
+
+    def validate(self):
+        for key in RACK_LABELS:
+            if getattr(self, key) not in range(101):
+                raise ValueError("录音室参数超出范围")
+        if self.target not in (0, *range(-20, -9)) or len(self.bands) != 4:
+            raise ValueError("响度目标或均衡器配置无效")
+        for band in self.bands:
+            band.validate()
+
+
+RACK_PRESETS = {key: Rack(inhale=60, silk=40) for key in PRESETS}
+RACK_PRESETS[CRYSTAL] = Rack(68, 57, 56, 25, 65, 20, 24, 24, 28,
+    (Band(260, 1.5, 1.2), Band(1950, 3.5, 1.3), Band(4100, -3., 1.5), Band(10800, 2., 1.7)), -14)
+RACK_PRESETS[SOFT] = Rack(88, 69, 34, 25, 58, 18, 30, 20, 26,
+    (Band(270, 1.5, 1.3), Band(440, -2., 1.6), Band(2060, 3., 1.1), Band(9600, 2., 1.6)), -13)
 
 
 def preset_tuning(name):
     """各内置预设的默认音准设置：近唱与现场默认保留原唱音高。"""
-    return PitchSettings(enabled=name not in (CLOSE, HALL), strength=65 if name == CUSTOM else 70)
+    return PitchSettings(enabled=name not in (CLOSE, HALL),
+                         strength=65 if name in (CUSTOM, CRYSTAL) else 60 if name == SOFT else 70)

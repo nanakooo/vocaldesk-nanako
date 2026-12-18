@@ -101,6 +101,10 @@ def movement(score, edits, phrase):
         # 消除音符中心偏差，可选择保留围绕中心的颤音。
         wobble = np.clip(m-n.center, -.85,.85)
         delta[sl] = n.height(edits.amount)-n.center - wobble*w*(1-edits.vibrato/100)
+        if score.stable and n.mode=="auto" and len(m)>=26:
+            from .finish import stabilize
+            hz=440*2**((np.where(m>0,m,n.center)+delta[sl]-69)/12)
+            delta[sl]+=stabilize(hz,score.stable)*w
         mask[sl] = True
     sigma = .35+edits.glide*.047
     delta = ndimage.gaussian_filter1d(delta,sigma,mode='nearest')

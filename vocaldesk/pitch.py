@@ -94,7 +94,7 @@ def marks(freq):
     return np.interp(np.arange(0., turns[-1], 1.), turns, np.arange(len(freq))*HOP)
 
 
-def schedule(hz, options, report, *, steps=None):
+def schedule(hz, options, report, *, steps=None, stable=0):
     """先构建全曲的音高标记，确保跨越磁盘读写边界时不会重置相位。"""
     boundaries = np.flatnonzero(np.diff(np.r_[False, hz>0, False].astype(int)))
     parts = []
@@ -105,6 +105,9 @@ def schedule(hz, options, report, *, steps=None):
         report(None, None)
         if steps is None:
             base, delta = plan(hz[first:end], options)
+            if stable:
+                from .finish import stabilize
+                delta += stabilize(base*2**(delta/12), stable)
         else:
             base = ndimage.median_filter(hz[first:end],size=3,mode="nearest")
             delta = steps[first:end]
@@ -152,7 +155,7 @@ def synthesize(padded, pulses):
     return dry + (wet-dry)*(blend/norm)[:, None]
 
 
-def correct(source, output, options, report):
+def correct(source, output, options, report, stable=0):
     """仅对清理后的人声执行，伴奏独立保留。"""
     options.validate()
     report(61, "音准修正 · " + options.description)
@@ -163,7 +166,7 @@ def correct(source, output, options, report):
         if options.active:
             hz = analyze(src, report)
             report(64, "计算目标音符")
-            pulses, changed = schedule(hz, options, report)
+            pulses, changed = schedule(hz, options, report, stable=stable)
         for start in range(0, len(src), BATCH*HOP):
             report(64 + 4*start/len(src), "音准修正 · 保持原时长")
             n = min(BATCH*HOP, len(src)-start)

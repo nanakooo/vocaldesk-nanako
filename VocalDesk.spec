@@ -35,6 +35,7 @@ binaries += ov_binaries
 hiddenimports = ov_hidden + [
     "vocaldesk",
     "vocaldesk.editor",
+    "vocaldesk.finish",
     "vocaldesk.infer_child",
     "vocaldesk.live",
     "vocaldesk.reference",

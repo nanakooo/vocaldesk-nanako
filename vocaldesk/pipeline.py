@@ -1,5 +1,5 @@
 """与 Qt 解耦的任务入口。只有全部处理成功才发布文件。"""
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from datetime import datetime
 import json
@@ -8,7 +8,7 @@ import tempfile
 import uuid
 
 from . import media, blocks, separate, dsp
-from .settings import Settings, PitchSettings, Effects, EFFECT_PRESETS, preset_tuning
+from .settings import Settings, PitchSettings, Effects, Rack, EFFECT_PRESETS, RACK_PRESETS, CRYSTAL, SOFT, preset_tuning
 
 
 class Cancelled(Exception):
@@ -24,8 +24,11 @@ class Job:
     keep: bool = False
     tuning: PitchSettings | None = None
     effects: Effects | None = None
+    rack: Rack | None = None
 
     def __post_init__(self):
+        if self.rack is None:
+            object.__setattr__(self, "rack", RACK_PRESETS[self.preset] if self.preset in (SOFT, CRYSTAL) else Rack())
         if self.tuning is None:
             object.__setattr__(self,"tuning",preset_tuning(self.preset))
         if self.effects is None:
@@ -56,6 +59,7 @@ def run(job, notify, cancelled=lambda: False, *, editor=None):
     job.params.validate()
     job.tuning.validate()
     job.effects.validate()
+    job.rack.validate()
     source = job.source.resolve()
     if not source.is_file():
         raise FileNotFoundError(f"无法找到原文件：{source}")
@@ -75,8 +79,9 @@ def run(job, notify, cancelled=lambda: False, *, editor=None):
         if job.keep:
             report(1, f"保留中间缓存 · {folder}")
             (folder / "settings.json").write_text(json.dumps({
-                "preset": job.preset, "params": asdict(job.params), "tuning": asdict(job.tuning),
-                "effects": asdict(job.effects), "source": str(source)}, ensure_ascii=False, indent=2), encoding="utf8")
+                "preset": job.preset, "rack": asdict(job.rack), "params": asdict(job.params),
+                "tuning": asdict(job.tuning), "effects": asdict(job.effects),
+                "source": str(source)}, ensure_ascii=False, indent=2), encoding="utf8")
         wav = media.extract(source, info, folder, report)
         model = separate.ensure_model(report)
         separate.separate(wav, folder/"02-vocal.wav", folder/"03-instrumental.wav", model, report)
@@ -85,10 +90,11 @@ def run(job, notify, cancelled=lambda: False, *, editor=None):
             if wav.parent == folder:
                 wav.unlink(missing_ok=True)
         if editor is None:
-            master = blocks.process(folder, job.params, report, job.tuning, job.effects, job.preset, release=not job.keep)
+            master = blocks.process(folder, job.params, report, job.tuning, job.effects, job.preset,
+                                    release=not job.keep, rack=job.rack)
         else:
             from . import visual_audio
-            score = visual_audio.analyze(folder, report)
+            score = replace(visual_audio.analyze(folder, report), stable=job.rack.stable)
             report(63, "图形化修音 · 等待确认")
             edits = editor(folder, score)
             if edits is None:
@@ -100,11 +106,13 @@ def run(job, notify, cancelled=lambda: False, *, editor=None):
             del score, edits
             def dsp_progress(value,msg):
                 report(67+(value-57)*18/28 if value is not None else None,msg)
-            master = blocks.process(folder,job.params,dsp_progress,job.tuning,job.effects,job.preset,edited=tuned,release=not job.keep)
+            master = blocks.process(folder,job.params,dsp_progress,job.tuning,job.effects,job.preset,
+                                    edited=tuned,release=not job.keep,rack=job.rack)
             if job.keep:
                 (folder/"settings.json").write_text(json.dumps({
-                    "preset":job.preset,"params":asdict(job.params),"effects":asdict(job.effects),
-                    "tuning":{"mode":"graphical","file":"edits.json"},"source":str(source)
+                    "preset":job.preset,"rack":asdict(job.rack),"params":asdict(job.params),
+                    "effects":asdict(job.effects),"tuning":{"mode":"graphical","file":"edits.json"},
+                    "source":str(source)
                 },ensure_ascii=False,indent=2),encoding="utf8")
         if info.video:
             peak, wave = media.mux(source, info, master, stage, folder, report)

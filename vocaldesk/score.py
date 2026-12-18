@@ -42,6 +42,7 @@ class Score:
     original: tuple
     phrases: tuple
     samples: int
+    stable: int = 0
 
 
 @dataclass(frozen=True)

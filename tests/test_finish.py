@@ -1,0 +1,79 @@
+import unittest,tempfile,os
+from pathlib import Path
+import numpy as np
+import soundfile as sf
+from scipy import signal
+from vocaldesk import finish,dsp
+from vocaldesk.settings import SR,SOFT,PRESETS,RACK_PRESETS,Rack,Effects,Band
+
+def ignore(*args):
+    pass
+
+class FinishTests(unittest.TestCase):
+    def setUp(self):
+        self.p=PRESETS[SOFT]
+        t=np.arange(SR)/SR
+        self.x=np.repeat((.3*np.sin(t*220*2*np.pi))[:,None],2,axis=1)
+
+    def test_breath(self):
+        a=self.x
+        noise=signal.sosfilt(signal.butter(4,[1500,4300],fs=SR,output='sos',btype='bandpass'),
+                            np.random.default_rng(4).normal(size=SR))*.04
+        for i,j in [(12000,24000),(31000,32500)]:
+            a[i:j]=noise[i:j,None]
+        y=finish.clean(a,self.p,Rack(inhale=85))
+        x=dsp.clean(a,self.p)
+        self.assertLess(y[14000:22000].std(),x[14000:22000].std()*.35)
+        self.assertAlmostEqual(y[31100:32300].std()/x[31100:32300].std(),1,delta=.01)
+
+    def test_hiss(self):
+        noise=signal.sosfilt(signal.butter(4,[5100,13000],fs=SR,output='sos',btype='bandpass'),
+                            np.random.default_rng(8).normal(size=SR))*.15
+        self.x[12000:18000]=noise[12000:18000,None]
+        def level(s):
+            return finish.voice(self.x,self.p,Effects(),SOFT,Rack(silk=s))[13000:17000].std()
+        self.assertLess(level(80),level(0)*.6)
+
+    def test_stereo_and_bands(self):
+        self.x[:,1]*=.4
+        y=finish.room(self.x,self.p,SOFT,Rack(focus=100))
+        np.testing.assert_allclose(y[:,0],y[:,1])
+        np.testing.assert_array_equal(finish.multiband(self.x,Rack()),self.x)
+        self.assertLess(finish.multiband(self.x,Rack(low=90)).std(),self.x.std())
+        self.assertLess(finish.voice(self.x,self.p,Effects(),SOFT,Rack(bands=(Band(220,-9,1),)+Rack().bands[1:])).std(),
+                        finish.voice(self.x,self.p,Effects(),SOFT,Rack()).std())
+
+    def test_long(self):
+        hz=440+3*np.sin(np.arange(100)*.14)
+        self.assertLess(np.corrcoef(finish.stabilize(hz,60),hz)[0,1],-.8)
+        self.assertFalse(finish.stabilize(hz[:20],60).any())
+
+    def test_master(self):
+        with tempfile.TemporaryDirectory() as d:
+            f=Path(d)/'test.wav'
+            sf.write(f,self.x*0,SR)
+            self.assertEqual(finish.master(f,-14,ignore),f)
+            a=np.tile(self.x,(4,1))
+            a[SR*3]=.97
+            sf.write(f,a,SR)
+            out=finish.master(f,-11,ignore)
+            self.assertEqual(sf.info(out).frames,len(a))
+            self.assertLessEqual(abs(sf.read(out)[0]).max(),10**(-1/20))
+            self.assertAlmostEqual(finish.measure(out,ignore),-11,delta=.6)
+
+    def test_panel(self):
+        os.environ.setdefault('QT_QPA_PLATFORM','offscreen')
+        from vocaldesk.gui import QApplication,MainWindow
+        app=QApplication.instance() or QApplication([])
+        w=MainWindow()
+        p=w.parameters
+        for i,k in enumerate(PRESETS):
+            p.group.button(i).click()
+            self.assertEqual(p.snapshot(),PRESETS[k])
+            self.assertEqual(p.rack.snapshot(),RACK_PRESETS[k])
+            p.rack.snapshot().validate()
+            p.rack.bypass.setChecked(True)
+            self.assertEqual(p.rack.snapshot(),Rack())
+            p.restore()
+            self.assertEqual(p.rack.snapshot(),RACK_PRESETS[k])
+        w.close()
