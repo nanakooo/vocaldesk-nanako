@@ -139,12 +139,13 @@ def measure(file,report):
             report(None,None)
             y,state=signal.sosfilt(sos,block,axis=0,zi=state)
             y=np.sum(y**2,axis=1)
+            if not powers and len(y)<4*hop:
+                powers=[y.mean()]*4
+                break
             n=len(y)//hop
             powers.extend(y[:n*hop].reshape(n,hop).mean(axis=1))
-            if not n and not powers:
-                powers.append(y.mean())
-    if len(powers)<4:
-        powers=[np.mean(powers)]*4
+    if not powers:
+        return None
     blocks=np.convolve(powers,np.ones(4)/4,mode='valid')
     levels=db(blocks)-.691
     active=levels>-70
@@ -153,29 +154,43 @@ def measure(file,report):
     gate=db(blocks[active].mean())-.691-10
     return float(db(blocks[active & (levels>=gate)].mean())-.691)
 
-def master(file,target,report):
+def master(file,target,report, *, standalone=False):
     if not target:
         return file
+    if standalone:
+        report(12, "分析整轨响度")
     level=measure(file,report)
-    if level is None:
+    if level is None and not standalone:
         return file
-    boost=float(np.clip(target-level,-18,8))
-    report(84,f'智能母带 · 输入 {level:.1f} LUFS，目标 {target} LUFS')
+    boost = 0. if level is None else target - level
+    if not standalone:
+        boost = float(np.clip(boost, -18, 8))
+    start_pct = 45 if standalone else 84
+    title = (f"母带限幅 · 输入 {level:.1f} LUFS，目标 {target} LUFS" if level is not None
+             else "母带限幅 · 音量低于响度门限，保留原增益")
+    report(start_pct, title)
+    gain = dsp.gain(boost)
     # 4 倍过采样限幅，用前后文覆盖磁盘边界。输出仍为原始采样率和精确长度。
     dest=file.with_name('07b-loud.wav')
     with sf.SoundFile(file) as src,sf.SoundFile(dest,'w',SR,2,subtype='PCM_24') as out:
         for pos in range(0,len(src),SR*3):
-            report(None,None)
+            if standalone:
+                report(start_pct + (84 - start_pct)*pos/len(src), title)
+            else:
+                report(None,None)
             start=max(0,pos-SR)
             src.seek(start)
             x=src.read(min(len(src)-start, pos+4*SR-start))
-            up=signal.resample_poly(x*dsp.gain(boost),4,1,axis=0)
+            x *= gain
+            if not np.isfinite(x).all():
+                raise ValueError("音轨含无效采样")
+            up=signal.resample_poly(x,4,1,axis=0)
             peaks=np.max(abs(up.reshape(-1,4,2)),axis=(1,2))
             # 将采样间峰值送入原有前瞻限幅器，额外预留编码余量。
             carrier=np.column_stack((peaks,peaks))
             carrier/=dsp.gain(-.65)
             ratio=dsp.limit(carrier)[:,0]/np.maximum(carrier[:,0],1.e-14)
             ratio=np.where(peaks<1.e-12,1,ratio)
-            y=dsp.limit(x*dsp.gain(boost)*ratio[:,None])
+            y=dsp.limit(x*ratio[:,None])
             out.write(y[pos-start:pos-start+min(3*SR,len(src)-pos)])
     return dest

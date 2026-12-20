@@ -14,10 +14,11 @@ class Worker(QThread):
     ready = pyqtSignal(object)
     audition = pyqtSignal(object)
 
-    def __init__(self, job, parent=None, matching=False):
+    def __init__(self, job, parent=None, matching=False, *, mastering=False):
         super().__init__(parent)
         self.job = job
         self.matching = matching
+        self.mastering = mastering
         self.cancelled = Event()
         self.graphical = False
         self.commands = Queue()
@@ -53,11 +54,13 @@ class Worker(QThread):
     def run(self):
         # 将 SciPy 与推理库等重依赖留在工作线程按需加载。
         try:
-            from .pipeline import Cancelled, Job, run
+            from .pipeline import Cancelled, Job, MasterJob, run
             try:
                 if self.matching:
                     from .reference import compare
                     result = compare(**self.job, notify=self.progress.emit, cancelled=self.cancelled.is_set)
+                elif self.mastering:
+                    result = run(MasterJob(**self.job), self.progress.emit, self.cancelled.is_set)
                 elif self.graphical:
                     result = run(Job(**self.job), self.progress.emit, self.cancelled.is_set,editor=self.edit)
                 else:

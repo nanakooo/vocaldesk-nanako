@@ -7,8 +7,8 @@ import shutil
 import tempfile
 import uuid
 
-from . import media, blocks, separate, dsp
-from .settings import Settings, PitchSettings, Effects, Rack, EFFECT_PRESETS, RACK_PRESETS, CRYSTAL, SOFT, preset_tuning
+from . import media, blocks, separate, dsp, finish
+from .settings import Settings, PitchSettings, Effects, Rack, EFFECT_PRESETS, RACK_PRESETS, CRYSTAL, SOFT, MASTER_TARGET, preset_tuning
 
 
 class Cancelled(Exception):
@@ -44,8 +44,16 @@ class Result:
     video: bool
 
 
+@dataclass(frozen=True)
+class MasterJob:
+    source: Path
+    destination: Path
+    keep: bool = False
+
+
 def run(job, notify, cancelled=lambda: False, *, editor=None):
     last = -1
+    mastering = isinstance(job, MasterJob)
 
     def report(value, message):
         nonlocal last
@@ -56,10 +64,11 @@ def run(job, notify, cancelled=lambda: False, *, editor=None):
             notify(last, message)
 
     report(0, "检查文件与运行环境")
-    job.params.validate()
-    job.tuning.validate()
-    job.effects.validate()
-    job.rack.validate()
+    if not mastering:
+        job.params.validate()
+        job.tuning.validate()
+        job.effects.validate()
+        job.rack.validate()
     source = job.source.resolve()
     if not source.is_file():
         raise FileNotFoundError(f"无法找到原文件：{source}")
@@ -71,25 +80,30 @@ def run(job, notify, cancelled=lambda: False, *, editor=None):
     dest = job.destination.resolve()
     dest.mkdir(parents=True, exist_ok=True)
     stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
-    name = f"{source.stem[:64]}_修音_{stamp}_{uuid.uuid4().hex[:6]}"
+    action = "母带" if mastering else "修音"
+    name = f"{source.stem[:64]}_{action}_{stamp}_{uuid.uuid4().hex[:6]}"
     final = dest / (name + media.suffix(source, info))
     folder = Path(tempfile.mkdtemp(prefix="VocalDesk-", dir=dest))
     stage = folder / ("output" + final.suffix)
     try:
         if job.keep:
             report(1, f"保留中间缓存 · {folder}")
-            (folder / "settings.json").write_text(json.dumps({
-                "preset": job.preset, "rack": asdict(job.rack), "params": asdict(job.params),
-                "tuning": asdict(job.tuning), "effects": asdict(job.effects),
-                "source": str(source)}, ensure_ascii=False, indent=2), encoding="utf8")
+            if mastering:
+                settings = {"mode": "mastering", "target_lufs": MASTER_TARGET}
+            else:
+                settings = {"preset": job.preset, "rack": asdict(job.rack), "params": asdict(job.params),
+                            "tuning": asdict(job.tuning), "effects": asdict(job.effects)}
+            settings["source"] = str(source)
+            (folder / "settings.json").write_text(json.dumps(settings, ensure_ascii=False, indent=2), encoding="utf8")
         wav = media.extract(source, info, folder, report)
-        model = separate.ensure_model(report)
-        separate.separate(wav, folder/"02-vocal.wav", folder/"03-instrumental.wav", model, report)
-        if not job.keep:
-            # 仅回收本任务自己生成的临时轨道。原媒体始终只读。
-            if wav.parent == folder:
+        if not mastering:
+            model = separate.ensure_model(report)
+            separate.separate(wav, folder/"02-vocal.wav", folder/"03-instrumental.wav", model, report)
+            if not job.keep and wav.parent == folder:
                 wav.unlink(missing_ok=True)
-        if editor is None:
+        if mastering:
+            master = finish.master(wav, MASTER_TARGET, report, standalone=True)
+        elif editor is None:
             master = blocks.process(folder, job.params, report, job.tuning, job.effects, job.preset,
                                     release=not job.keep, rack=job.rack)
         else:
@@ -135,5 +149,5 @@ def run(job, notify, cancelled=lambda: False, *, editor=None):
                 shutil.rmtree(folder)
             except OSError as exc:
                 notify(last, f"未能清理缓存 {folder} · {exc}")
-    notify(100, "修音完成")
+    notify(100, f"{action}完成")
     return Result(final, folder if job.keep else None, peak, wave, bool(info.video))

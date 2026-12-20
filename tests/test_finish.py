@@ -61,6 +61,20 @@ class FinishTests(unittest.TestCase):
             self.assertLessEqual(abs(sf.read(out)[0]).max(),10**(-1/20))
             self.assertAlmostEqual(finish.measure(out,ignore),-11,delta=.6)
 
+    def test_standalone_master_short_and_silent(self):
+        with tempfile.TemporaryDirectory() as d:
+            file = Path(d) / "short.wav"
+            samples = np.zeros((SR // 5 + SR // 20, 2))
+            sf.write(file, samples, SR, subtype="FLOAT")
+            output = finish.master(file, -14, ignore, standalone=True)
+            self.assertEqual(sf.info(output).subtype, "PCM_24")
+            np.testing.assert_array_equal(sf.read(output)[0], samples)
+            samples[-SR // 20:] = self.x[:SR // 20] * .1
+            sf.write(file, samples, SR, subtype="FLOAT")
+            output = finish.master(file, -14, ignore, standalone=True)
+            self.assertEqual(sf.info(output).frames, len(samples))
+            self.assertAlmostEqual(finish.measure(output, ignore), -14, delta=.3)
+
     def test_panel(self):
         os.environ.setdefault('QT_QPA_PLATFORM','offscreen')
         from vocaldesk.gui import QApplication,MainWindow

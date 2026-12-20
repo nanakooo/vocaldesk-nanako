@@ -9,8 +9,8 @@ from unittest.mock import patch
 import numpy as np
 import soundfile as sf
 
-from vocaldesk.settings import PRESETS, SR, CUSTOM
-from vocaldesk import dsp, media, pipeline, blocks
+from vocaldesk.settings import PRESETS, SR, CUSTOM, MASTER_TARGET
+from vocaldesk import dsp, media, pipeline, blocks, finish
 
 
 def command(*args):
@@ -85,6 +85,49 @@ class Files(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError,"model error"):
                 pipeline.run(self.job,nothing)
         self.assertEqual(list(self.job.destination.iterdir()),[])
+
+    def test_master_audio(self):
+        samples, rate = sf.read(self.source)
+        sf.write(self.source, samples * .03, rate)
+        original = self.source.read_bytes()
+        job = pipeline.MasterJob(self.source, self.job.destination)
+        events = []
+        with patch("vocaldesk.separate.ensure_model", side_effect=AssertionError("母带不应加载分离模型")):
+            result = pipeline.run(job, lambda pct, msg: events.append(pct))
+        self.assertEqual(self.source.read_bytes(), original)
+        self.assertFalse(result.video)
+        self.assertIsNone(result.cache)
+        self.assertEqual(list(job.destination.iterdir()), [result.path])
+        self.assertIn("_母带_", result.path.name)
+        audio = sf.info(result.path)
+        self.assertEqual((audio.samplerate, audio.channels, audio.subtype), (SR, 2, "PCM_24"))
+        self.assertAlmostEqual(audio.duration, 1.4, delta=.001)
+        self.assertAlmostEqual(finish.measure(result.path, nothing), MASTER_TARGET, delta=.2)
+        self.assertLessEqual(result.peak, dsp.CEILING)
+        self.assertEqual(events, sorted(events))
+        self.assertEqual(events[-1], 100)
+
+    def test_master_video(self):
+        video = self.create_video(".mp4")
+        job = pipeline.MasterJob(video, self.job.destination, keep=True)
+        result = pipeline.run(job, nothing)
+        self.assertTrue(result.video)
+        self.assertTrue((result.cache / "settings.json").is_file())
+        self.assertEqual(video_hashes(video), video_hashes(result.path))
+        self.assertAlmostEqual(media.probe(video).difference, media.probe(result.path).difference, delta=.060)
+        self.assertLessEqual(result.peak, dsp.CEILING)
+
+    def test_master_cancel_leaves_no_output(self):
+        job = pipeline.MasterJob(self.source, self.job.destination)
+        cancelled = False
+
+        def notify(pct, message):
+            nonlocal cancelled
+            cancelled = pct >= 45
+
+        with self.assertRaises(pipeline.Cancelled):
+            pipeline.run(job, notify, lambda: cancelled)
+        self.assertEqual(list(job.destination.iterdir()), [])
 
     @unittest.skipUnless(os.environ.get("VOCALDESK_FULL")=="1","设置 VOCALDESK_FULL=1 测试真实模型")
     def test_real_model(self):

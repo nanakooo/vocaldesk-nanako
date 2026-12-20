@@ -5,6 +5,7 @@ import os
 import sys
 
 SR = 44100
+MASTER_TARGET = -14
 MODEL = "UVR-MDX-NET-Voc_FT.onnx"
 MODEL_URL = "https://github.com/TRvlvr/model_repo/releases/download/all_public_uvr_models/" + MODEL
 SHA256 = "534b2070fcc7df514b13ef660dc8cbb328679c2374d04354a5c42bb14ecce111"

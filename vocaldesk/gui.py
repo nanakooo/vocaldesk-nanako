@@ -15,7 +15,7 @@ from PyQt6.QtWidgets import (QApplication, QButtonGroup, QCheckBox, QDoubleSpinB
 from .settings import Settings, PRESETS, SPECS, compressor_params
 from .settings import PitchSettings, SCALES, ROOT_NOTES, RESOURCE
 from .settings import EFFECT_LABELS, EFFECT_PRESETS, Effects, CUSTOM, DESCRIPTIONS, CLOSE, HALL, preset_tuning
-from .settings import Rack, Band, RACK_LABELS, RACK_PRESETS, CRYSTAL, SOFT
+from .settings import Rack, Band, RACK_LABELS, RACK_PRESETS, CRYSTAL, SOFT, MASTER_TARGET
 from .worker import Worker
 from .player import Player
 
@@ -655,10 +655,14 @@ class MainWindow(QMainWindow):
         self.graph = button("图形化修音", self.graphical)
         self.graph.setEnabled(False)
         self.graph.setToolTip("分离人声后进入音高画布，确认后按当前音色预设导出。不会重复应用左侧自动纠音。")
+        self.master = button("一键母带", self.mastering)
+        self.master.setEnabled(False)
+        self.master.setToolTip(f"直接对所选文件的音轨进行响度标准化与限幅，目标 {MASTER_TARGET} LUFS。")
         self.cancel = button("取消任务", self.stop)
         self.cancel.setEnabled(False)
         actions.addWidget(self.start, 1)
         actions.addWidget(self.graph)
+        actions.addWidget(self.master)
         actions.addWidget(self.cancel)
         box.addLayout(actions)
         panes.addWidget(right, 11)
@@ -698,6 +702,7 @@ class MainWindow(QMainWindow):
         self.clear_output()
         self.start.setEnabled(True)
         self.graph.setEnabled(True)
+        self.master.setEnabled(True)
         self.status.setText("准备就绪")
 
     def choose_dest(self):
@@ -744,6 +749,12 @@ class MainWindow(QMainWindow):
         self.clear_output()
         self.launch(False, graphical=True)
 
+    def mastering(self):
+        if self.worker is not None or not self.source:
+            return
+        self.clear_output()
+        self.launch(False, mastering=True)
+
     @pyqtSlot(object)
     def open_editor(self, score):
         if not self.worker or self.closing or self.worker.cancelled.is_set():
@@ -770,22 +781,28 @@ class MainWindow(QMainWindow):
                     self.stop()
             editor.deleteLater()
 
-    def launch(self, matching, graphical=False):
+    def launch(self, matching, graphical=False, *, mastering=False):
         self.graph.setEnabled(False)
+        self.master.setEnabled(False)
         self.files.setEnabled(False)
         self.parameters.setEnabled(False)
         self.start.setEnabled(False)
-        self.start.setText("正在分析…" if matching else "正在修音…")
+        if mastering:
+            self.master.setText("正在母带处理…")
+        else:
+            self.start.setText("正在分析…" if matching else "正在修音…")
         self.cancel.setEnabled(True)
         self.status.setText("正在加载处理模块")
-        job = dict(source=self.source,params=self.parameters.snapshot(),
-                   effects=self.parameters.advanced.snapshot(),rack=self.parameters.rack.snapshot())
-        if matching:
-            job.update(reference=self.parameters.reference.path, preset=self.parameters.preset)
+        if mastering:
+            job = dict(source=self.source, destination=self.dest, keep=self.keep.isChecked())
         else:
-            job.update(destination=self.dest,preset=self.parameters.preset,
-                       keep=self.keep.isChecked(),tuning=self.parameters.pitch.snapshot())
-        worker = Worker(job, self, matching=matching)
+            job = dict(source=self.source, params=self.parameters.snapshot(), preset=self.parameters.preset,
+                       effects=self.parameters.advanced.snapshot(), rack=self.parameters.rack.snapshot())
+            if matching:
+                job.update(reference=self.parameters.reference.path)
+            else:
+                job.update(destination=self.dest, keep=self.keep.isChecked(), tuning=self.parameters.pitch.snapshot())
+        worker = Worker(job, self, matching=matching, mastering=mastering)
         self.worker = worker
         queued = Qt.ConnectionType.QueuedConnection
         if graphical:
@@ -817,7 +834,7 @@ class MainWindow(QMainWindow):
     @pyqtSlot(object)
     def completed(self, result):
         self.result = result
-        self.status.setText("修音完成")
+        self.status.setText("母带完成" if self.worker and self.worker.mastering else "修音完成")
         self.path.setText(str(result.path))
         self.path.setToolTip(str(result.path))
         self.folder.setEnabled(True)
@@ -854,6 +871,8 @@ class MainWindow(QMainWindow):
         self.worker.deleteLater()
         self.worker = None
         self.graph.setEnabled(self.source is not None)
+        self.master.setEnabled(self.source is not None)
+        self.master.setText("一键母带")
         self.files.setEnabled(True)
         self.parameters.setEnabled(True)
         self.start.setEnabled(True)
