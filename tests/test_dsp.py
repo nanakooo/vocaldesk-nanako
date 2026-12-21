@@ -2,6 +2,7 @@ from dataclasses import replace
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
 
 import numpy as np
 from scipy import signal
@@ -45,6 +46,21 @@ class AudioTests(unittest.TestCase):
         self.assertLess(rms(20,0),.01)
         self.assertLess(rms(7000,1),rms(7000,0)*.35)
         self.assertAlmostEqual(rms(2000,1),rms(2000,0),places=5)
+
+    def test_noise_uses_quiet_sections_without_lowering_sustained_vowels(self):
+        t = np.arange(2 * SR) / SR
+        noise = np.random.default_rng(37).normal(0, .017, len(t))
+        voice = .23 * np.sin(2 * np.pi * 440 * t) * ((t > .65) & (t < 1.65))
+        stereo = np.c_[noise + voice, noise + voice]
+        params = replace(self.p, noise=.8, deess=0)
+        with patch.object(dsp, "noise_floor", side_effect=lambda power: np.quantile(power, .16, axis=1, keepdims=True)):
+            previous = dsp.clean(stereo, params)[:, 0]
+        current = dsp.clean(stereo, params)[:, 0]
+        quiet = slice(SR // 10, SR // 2)
+        self.assertLess(current[quiet].std(), previous[quiet].std() * .82)
+        voiced = slice(SR, SR * 3 // 2)
+        relative_level = np.dot(current[voiced], voice[voiced]) / np.dot(previous[voiced], voice[voiced])
+        self.assertAlmostEqual(relative_level, 1., delta=.02)
 
     def test_room_time(self):
         impulse = np.zeros((2*SR,2), dtype="f")

@@ -151,9 +151,9 @@ def preview(folder,score,edits,index,kind):
     return buf.getvalue(),round(1000*len(dry)/SR)
 
 
-def export(folder,score,edits,report):
+def export(folder,score,edits,report, *, vocal=None):
     target = folder/'03b-graphic.wav'
-    with sf.SoundFile(folder/'02-vocal.wav') as src, sf.SoundFile(
+    with sf.SoundFile(vocal or folder/'02-vocal.wav') as src, sf.SoundFile(
             target,'w',SR,2,subtype='FLOAT') as dst:
         def copy_to(stop):
             while dst.tell()<stop:

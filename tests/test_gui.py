@@ -86,6 +86,26 @@ class WindowTests(unittest.TestCase):
         self.assertIsNone(p.reference.match)
         self.assertFalse(p.reference.apply.isEnabled())
 
+    def test_mix_suggestion_applies_and_restores_all_settings(self):
+        from dataclasses import replace
+        from vocaldesk.reference import Match, builtin
+        from vocaldesk.settings import Band
+        panel = self.window.parameters
+        before = panel.capture()
+        rack = before[2]
+        updated = replace(rack, target=-8, bands=(Band(1100, -2, 1.1), *rack.bands[1:]))
+        proposal = Match(builtin(), builtin(), before[0], replace(before[0], vocal_db=4),
+                         rack, updated, -7.7)
+        panel.reference.show_result(proposal)
+        panel.reference.apply.click()
+        self.assertEqual(panel.rack.snapshot(), updated)
+        self.assertEqual(panel.snapshot().vocal_db, 4)
+        panel.reference.undo.click()
+        self.assertEqual(panel.capture(), before)
+        panel.reference.apply.click()
+        panel.rack.master.setCurrentIndex(0)
+        self.assertFalse(panel.reference.undo.isEnabled())
+
     def test_preset_switch_keeps_adjustments(self):
         panel = self.window.parameters
         panel.sliders[0].setValue(panel.sliders[0].value() + 2)

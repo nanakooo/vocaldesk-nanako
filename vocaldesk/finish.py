@@ -56,12 +56,39 @@ def detect(x):
 def contour(t,v,n):
     return np.interp(np.arange(n)/SR,t,v)[:,None]
 
+def suppress_plosives(x, amount):
+    """短促的低频冲击才触发衰减，保持持续低音和同一时刻的高频咬字。"""
+    if not amount or len(x) < 1764:
+        return x
+    sos = signal.butter(4, 160, fs=SR, output="sos")
+    bass = signal.sosfiltfilt(sos, x, axis=0)
+    low = studio.level(bass)
+    rest = studio.level(x - bass)
+    baseline = ndimage.median_filter(low, 31, mode="constant", cval=-120)
+    contrast = low - baseline
+    possible = (low > -46) & (low - rest > 3) & (contrast > 6)
+    # 合并短暂中断的冲击，避免把一口气切成多个触发点。
+    possible = ndimage.maximum_filter1d(possible, 3, mode="nearest")
+    possible = ndimage.minimum_filter1d(possible, 3, mode="nearest")
+    spans = np.flatnonzero(np.diff(np.r_[False, possible, False])).reshape(-1, 2)
+    envelope = np.zeros_like(low)
+    for start, end in spans:
+        if end - start > 13:
+            continue
+        envelope[start:end] = ramp(np.max(contrast[start:end]), 6, 16)
+    if not envelope.any():
+        return x
+    envelope = ndimage.gaussian_filter1d(ndimage.maximum_filter1d(envelope, 3), .7)
+    return x + bass * (studio.curve(-22 * amount / 100 * envelope, len(x)) - 1)
+
+
 def clean(x,p,rack):
+    x = suppress_plosives(x, rack.plosive)
     if not rack.inhale or len(x)<1764:
         return dsp.clean(x,p)
     t,inhale,*_=detect(x)
-    # 将长吸气压低而不是切成静音。前置处理避免其触发压缩器。
-    return dsp.clean(x*dsp.gain(contour(t,-20*rack.inhale/100*inhale,len(x))),p)
+    # 先估计底噪，再压低吸气，避免衰减后的吸气干扰底噪估计。
+    return dsp.clean(x,p)*dsp.gain(contour(t,-20*rack.inhale/100*inhale,len(x)))
 
 def multiband(x,r):
     if not (r.low or r.middle or r.high) or len(x)<40:
@@ -169,13 +196,25 @@ def master(file,target,report, *, standalone=False):
     title = (f"母带限幅 · 输入 {level:.1f} LUFS，目标 {target} LUFS" if level is not None
              else "母带限幅 · 音量低于响度门限，保留原增益")
     report(start_pct, title)
-    gain = dsp.gain(boost)
+    fast = target > -10
+    dest = _limit_master(file, dsp.gain(boost), report, fast, title if standalone else None)
+    if fast and level is not None:
+        # 限幅会降低实际响度。只从原混音补偿一次，避免反复压缩成品。
+        measured = measure(dest, report)
+        if measured is not None and target - measured > .4 and boost < 8:
+            boost = min(8, boost + min(2., 1.5 * (target - measured)))
+            report(84, "复测响度 · 补偿限幅造成的音量损失")
+            dest = _limit_master(file, dsp.gain(boost), report, fast)
+    return dest
+
+
+def _limit_master(file, gain, report, fast, progress_title=None):
     # 4 倍过采样限幅，用前后文覆盖磁盘边界。输出仍为原始采样率和精确长度。
     dest=file.with_name('07b-loud.wav')
     with sf.SoundFile(file) as src,sf.SoundFile(dest,'w',SR,2,subtype='PCM_24') as out:
         for pos in range(0,len(src),SR*3):
-            if standalone:
-                report(start_pct + (84 - start_pct)*pos/len(src), title)
+            if progress_title:
+                report(45 + 39*pos/len(src), progress_title)
             else:
                 report(None,None)
             start=max(0,pos-SR)
@@ -189,7 +228,7 @@ def master(file,target,report, *, standalone=False):
             # 将采样间峰值送入原有前瞻限幅器，额外预留编码余量。
             carrier=np.column_stack((peaks,peaks))
             carrier/=dsp.gain(-.65)
-            ratio=dsp.limit(carrier)[:,0]/np.maximum(carrier[:,0],1.e-14)
+            ratio=dsp.limit(carrier, fast=fast)[:,0]/np.maximum(carrier[:,0],1.e-14)
             ratio=np.where(peaks<1.e-12,1,ratio)
             y=dsp.limit(x*ratio[:,None])
             out.write(y[pos-start:pos-start+min(3*SR,len(src)-pos)])

@@ -1,5 +1,6 @@
 """可复现的集成测试。用 FFmpeg 生成合成素材，无需提供个人录音。"""
 from pathlib import Path
+from dataclasses import replace
 import os
 import subprocess
 import tempfile
@@ -9,7 +10,7 @@ from unittest.mock import patch
 import numpy as np
 import soundfile as sf
 
-from vocaldesk.settings import PRESETS, SR, CUSTOM, MASTER_TARGET
+from vocaldesk.settings import PRESETS, SR, CUSTOM, MASTER_TARGET, PitchSettings
 from vocaldesk import dsp, media, pipeline, blocks, finish
 
 
@@ -85,6 +86,31 @@ class Files(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError,"model error"):
                 pipeline.run(self.job,nothing)
         self.assertEqual(list(self.job.destination.iterdir()),[])
+
+    def test_vocal_preview_applies_parameters_without_export_and_reuses_stems(self):
+        cache = self.folder / "preview"
+        cache.mkdir()
+        job = replace(self.job, preview_dir=cache, tuning=PitchSettings(enabled=False),
+                      params=replace(self.job.params, vocal_db=-6))
+
+        def split(wav, vocal, backing, model, report):
+            samples, rate = sf.read(wav)
+            sf.write(vocal, samples * .4, rate, subtype="FLOAT")
+            sf.write(backing, samples * .6, rate, subtype="FLOAT")
+
+        with patch("vocaldesk.separate.ensure_model", return_value=None), patch(
+                "vocaldesk.separate.separate", side_effect=split) as separate:
+            first = pipeline.run_preview(job, nothing)
+            louder = replace(job, params=replace(job.params, vocal_db=0))
+            second = pipeline.run_preview(louder, nothing)
+            self.assertFalse(job.destination.exists())
+            self.assertFalse(second.video)
+            self.assertEqual(sf.info(first.path).frames, sf.info(second.path).frames)
+            self.assertAlmostEqual(second.peak / first.peak, dsp.gain(6), delta=.02)
+            result = pipeline.run(louder, nothing)
+            self.assertEqual(list(job.destination.iterdir()), [result.path])
+            self.assertGreater(result.peak, second.peak)
+            separate.assert_called_once()
 
     def test_master_audio(self):
         samples, rate = sf.read(self.source)

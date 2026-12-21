@@ -3,6 +3,7 @@ from dataclasses import astuple
 from datetime import datetime
 import math
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from PyQt6.QtCore import Qt, QUrl, QTimer, pyqtSlot
 from PyQt6.QtGui import QDesktopServices
@@ -15,7 +16,9 @@ from PyQt6.QtWidgets import (QApplication, QButtonGroup, QCheckBox, QDoubleSpinB
 from .settings import Settings, PRESETS, SPECS, compressor_params
 from .settings import PitchSettings, SCALES, ROOT_NOTES, RESOURCE
 from .settings import EFFECT_LABELS, EFFECT_PRESETS, Effects, CUSTOM, DESCRIPTIONS, CLOSE, HALL, preset_tuning
-from .settings import Rack, Band, RACK_LABELS, RACK_PRESETS, CRYSTAL, SOFT, MASTER_TARGET
+from .settings import Rack, Band, RACK_LABELS, RACK_PRESETS, CRYSTAL, SOFT
+from .settings import EQ_HINTS, MASTER_TARGETS, ONE_CLICK_MASTER_HINT, PITCH_HINTS, RACK_MASTER_HINT, REFERENCE_HINT
+from .parameter_help import show_parameter_help
 from .worker import Worker
 from .player import Player
 
@@ -76,21 +79,20 @@ class PitchPanel(QFrame):
         box.setContentsMargins(12, 7, 12, 7)
         box.setSpacing(3)
         self.enabled = QCheckBox("自动纠正跑调")
-        self.enabled.setToolTip("只修正稳定的单声部人声。关闭后保留原音高。")
         self.mode = QComboBox()
         self.mode.addItems(list(SCALES))
         self.mode.setAccessibleName("目标音阶")
-        self.mode.setToolTip("不知道歌曲调性时，使用十二平均律，就近修正到半音。")
         self.root = QComboBox()
         self.root.addItems(list(ROOT_NOTES))
         self.root.setAccessibleName("歌曲主音")
-        self.root.setToolTip("大调和自然小调可选主音。请按伴奏实际调性选择。")
         box.addLayout(row(self.enabled, None, self.mode, self.root))
         self.amount = StepSlider(Qt.Orientation.Horizontal)
         self.amount.setAccessibleName("音准修正力度")
         self.amount.setRange(0, 100)
         self.amount.setPageStep(5)
-        self.amount.setToolTip("建议 50%～80%。0% 保留原音高，100% 更贴近目标音。")
+        for widget, (_, hint) in zip((self.enabled, self.mode, self.root, self.amount), PITCH_HINTS, strict=True):
+            widget.setToolTip(hint)
+            widget.setAccessibleDescription(hint)
         self.percent = label("", "val")
         self.percent.setFixedWidth(46)
         self.percent.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
@@ -138,17 +140,21 @@ class EffectPanel(QWidget):
             slider.setPageStep(5)
             slider.setAccessibleName(title)
             slider.setToolTip(hint)
+            slider.setAccessibleDescription(hint)
             value = label("0%","val")
             value.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
             value.setFixedWidth(50)
             caption = label(title)
             caption.setFixedWidth(124)
+            caption.setToolTip(hint)
             slider.valueChanged.connect(lambda n, widget=value: widget.setText(f"{n}%"))
             slider.valueChanged.connect(invalidate)
             self.effects.append(slider)
             self.values.append(value)
             box.addLayout(row(caption,slider,value))
-            box.addWidget(label(hint,"sub"))
+            tip = label(hint, "sub")
+            tip.setWordWrap(True)
+            box.addWidget(tip)
             box.addStretch(1)
 
     def fill(self, params):
@@ -170,20 +176,26 @@ class RackPanel(QWidget):
         box.setSpacing(4)
         self.bypass = QCheckBox("旁通本页")
         self.bypass.toggled.connect(invalidate)
-        self.bypass.setToolTip("暂时关闭录音室所有效果，不清空设置。原有基础与进阶效果继续生效。")
+        self.bypass.setToolTip("勾选可暂时关闭「录音室」的效果。取消勾选即可恢复，基础和进阶效果仍然生效。")
         self.master = QComboBox()
         self.master.addItem("关闭", 0)
-        for n in range(-20, -9):
+        for n in MASTER_TARGETS:
             self.master.addItem(f"{n} LUFS", n)
-        self.master.setToolTip("整首 K 加权测量，最多提升 8 dB，限制采样间峰值，实际响度可能低于目标。")
+        self.master.setAccessibleName("整首响度（智能母带）")
+        self.master.setToolTip(RACK_MASTER_HINT)
+        self.master.setAccessibleDescription(RACK_MASTER_HINT)
         self.master.currentIndexChanged.connect(invalidate)
-        box.addLayout(row(self.bypass, None, label("智能母带", "val"), self.master))
+        master_label = label("整首响度（智能母带）", "val")
+        master_label.setToolTip(RACK_MASTER_HINT)
+        box.addLayout(row(self.bypass, None, master_label, self.master))
         self.pages = QTabWidget()
         self.pages.setDocumentMode(True)
         self.bypass.toggled.connect(self.pages.setDisabled)
         self.bypass.toggled.connect(self.master.setDisabled)
         box.addWidget(self.pages, 1)
-        for title, keys in [("净化与音色", list(RACK_LABELS)[:6]), ("多段压缩", list(RACK_LABELS)[6:])]:
+        compression_keys = ("low", "middle", "high")
+        cleanup_keys = [key for key in RACK_LABELS if key not in compression_keys]
+        for title, keys in [("净化与音色", cleanup_keys), ("多段压缩", compression_keys)]:
             page = QWidget()
             self.pages.addTab(page, title)
             section = QVBoxLayout(page)
@@ -195,6 +207,7 @@ class RackPanel(QWidget):
                 slider.setRange(0, 100)
                 slider.setToolTip(hint)
                 slider.setAccessibleName(caption)
+                slider.setAccessibleDescription(hint)
                 val = label("0%", "val")
                 val.setFixedWidth(48)
                 val.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
@@ -211,9 +224,15 @@ class RackPanel(QWidget):
         eq = QWidget()
         self.pages.addTab(eq, "参数均衡器")
         stack = QVBoxLayout(eq)
+        eq_intro = label("均衡器（EQ）用来单独调整声音的某一部分，比如减轻闷声，或让字头更清楚。", "sub")
+        eq_intro.setWordWrap(True)
+        stack.addWidget(eq_intro)
         grid = QGridLayout()
-        for j, s in enumerate(["频段", "频率 Hz", "增益 dB", "宽度 Q"]):
-            grid.addWidget(label(s, "val"), 0, j)
+        grid.addWidget(label("频段", "val"), 0, 0)
+        for j, (name, hint) in enumerate(EQ_HINTS, 1):
+            heading = label(name, "val")
+            heading.setToolTip(hint)
+            grid.addWidget(heading, 0, j)
         for k in range(4):
             grid.addWidget(label(str(k + 1)), k + 1, 0)
             widgets = []
@@ -224,13 +243,19 @@ class RackPanel(QWidget):
                 w.setRange(lo, hi)
                 w.setSingleStep(inc)
                 w.setMinimumWidth(82)
-                w.setAccessibleName(f"频段 {k + 1} " + ["频率", "增益", "Q 值"][j])
+                name, hint = EQ_HINTS[j]
+                w.setAccessibleName(f"频段 {k + 1} {name}")
+                w.setAccessibleDescription(hint)
+                w.setToolTip(hint)
                 w.valueChanged.connect(invalidate)
                 grid.addWidget(w, k + 1, j + 1)
                 widgets.append(w)
             self.eq.append(widgets)
         stack.addLayout(grid)
-        stack.addWidget(label("增益为 0 时关闭该段。Q 越大，调整的频率范围越窄。", "sub"))
+        for name, hint in EQ_HINTS:
+            tip = label(f"{name}　{hint}", "sub")
+            tip.setWordWrap(True)
+            stack.addWidget(tip)
         stack.addStretch()
         box.addLayout(row(label("吸气抑制控制换气声，气声增强只提亮演唱细节。", "sub"),
                           None, button("本页归零", lambda: self.fill(Rack()), "text")))
@@ -257,13 +282,14 @@ class ReferencePanel(QWidget):
         self.params = parameters
         self.path = None
         self.match = None
+        self.applying = False
         box = QVBoxLayout(self)
         box.setContentsMargins(2,10,2,0)
         self.file = field("")
         self.file.setAcceptDrops(False)
         box.addLayout(row(label("目标音色","head"),None,button("使用内置参考", self.use_builtin, "text")))
         box.addLayout(row(self.file, button("选择参考文件",self.choose)))
-        hint = label("比较当前设置下的主唱与参考人声，试听前可先检查建议。","sub")
+        hint = label(REFERENCE_HINT, "sub")
         hint.setWordWrap(True)
         box.addWidget(hint)
         self.analyze = QPushButton("分析并生成建议")
@@ -275,13 +301,17 @@ class ReferencePanel(QWidget):
         for column,heading in enumerate(["调整项目","分析时","建议值"]):
             self.table.addWidget(label(heading,"sub"),0,column)
         self.cells = []
-        for i,k in enumerate((3,4,5,6),1):
+        self.indices = (3, 4, 5, 6, 8)
+        for i,k in enumerate(self.indices,1):
             a,b = label("—"),label("—","val")
             self.table.addWidget(label(SPECS[k].label),i,0)
             self.table.addWidget(a,i,1)
             self.table.addWidget(b,i,2)
             self.cells.append((a,b))
+        self.rack_info = label("", "sub")
+        self.rack_info.setWordWrap(True)
         box.addLayout(self.table,1)
+        box.addWidget(self.rack_info)
         self.note = label("","sub")
         self.note.setWordWrap(True)
         box.addWidget(self.note)
@@ -306,7 +336,10 @@ class ReferencePanel(QWidget):
             self.invalidate()
 
     def invalidate(self):
+        if self.applying:
+            return
         self.match = None
+        self.rack_info.clear()
         self.apply.setEnabled(False)
         self.undo.setEnabled(False)
         for a,b in self.cells:
@@ -317,25 +350,46 @@ class ReferencePanel(QWidget):
     def show_result(self,result):
         self.match = result
         old,new = astuple(result.before),astuple(result.suggested)
-        for (a,b),idx in zip(self.cells,(3,4,5,6)):
+        for (a,b),idx in zip(self.cells,self.indices):
             a.setText(SPECS[idx].display(old[idx]))
             b.setText(SPECS[idx].display(new[idx]))
-        changed = old != new
-        note = "可应用建议，之后点击「开始修音」。" if changed else "当前参数已接近目标，或已到可调边界。"
+        changed = old != new or result.previous_rack != result.suggested_rack
+        self.rack_info.clear()
+        if result.suggested_rack is not None:
+            changes = [f"{b.hz} Hz {b.db:+.1f} dB" for a, b in
+                       zip(result.previous_rack.bands, result.suggested_rack.bands) if a != b]
+            details = []
+            if result.loudness is not None:
+                details.append(f"参考响度 {result.loudness:.1f} LUFS，导出目标 {result.suggested_rack.target} LUFS")
+            if changes:
+                details.append("录音室均衡调整　" + "、".join(changes))
+            self.rack_info.setText("\n".join(details))
+        elif self.path is not None and self.params.rack.bypass.isChecked():
+            self.rack_info.setText("录音室已旁通，本次只建议基础音色和压缩。")
+        note = "可以先应用建议，再点「试听人声」听听结果。" if changed else "当前参数已接近参考，或已经调到了这一项的上限或下限。"
         self.note.setText(f"有效片段 · 录音 {result.source.seconds:.1f} 秒 / 参考 {result.reference.seconds:.1f} 秒。"+note)
         self.apply.setEnabled(changed)
         self.undo.setEnabled(False)
 
+    def apply_values(self, basic, rack):
+        self.applying = True
+        try:
+            self.params.set_basic(basic)
+            if rack is not None:
+                self.params.rack.fill(rack)
+        finally:
+            self.applying = False
+
     def accept(self):
         if self.match and self.params.snapshot() == self.match.before:
-            self.params.set_basic(self.match.suggested)
-            self.note.setText("已应用建议。点击「开始修音」生成成品，也可撤销。")
+            self.apply_values(self.match.suggested, self.match.suggested_rack)
+            self.note.setText("已应用建议。点「试听人声」听音色，整曲响度在导出时生效。")
             self.apply.setEnabled(False)
             self.undo.setEnabled(True)
 
     def revert(self):
         if self.match and self.params.snapshot() == self.match.suggested:
-            self.params.set_basic(self.match.before)
+            self.apply_values(self.match.before, self.match.previous_rack)
             self.show_result(self.match)
 
 
@@ -347,7 +401,8 @@ class Parameters(QFrame):
         layout.setContentsMargins(21, 15, 21, 15)
         layout.setSpacing(6)
         self.reset = button("恢复默认", self.restore_all, "text")
-        layout.addLayout(row(label("人声调校", "head"), None, self.reset))
+        self.help_button = button("该调哪个？", self.open_help)
+        layout.addLayout(row(label("人声调校", "head"), None, self.help_button, self.reset))
         # 每个预设各自保存一份当前调校（基础参数 + 进阶效果 + 录音室），切换菜单时先存后取。
         self.states = {name: (PRESETS[name], EFFECT_PRESETS[name], RACK_PRESETS.get(name, Rack()))
                        for name in PRESETS}
@@ -409,6 +464,7 @@ class Parameters(QFrame):
         grid.setColumnStretch(1, 1)
         self.sliders = []
         self.readouts = []
+        self.captions = []
         self.values = [0]*len(SPECS)
         line = 0
         for i, spec in enumerate(SPECS):
@@ -420,6 +476,7 @@ class Parameters(QFrame):
             caption = label(spec.label)
             slider = StepSlider(Qt.Orientation.Horizontal)
             slider.setAccessibleName(spec.label)
+            slider.setAccessibleDescription(spec.hint)
             slider.setRange(0, spec.ticks)
             slider.setSingleStep(1)
             slider.setPageStep(1)
@@ -434,6 +491,7 @@ class Parameters(QFrame):
             readout.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
             self.sliders.append(slider)
             self.readouts.append(readout)
+            self.captions.append(caption)
             for col, item in enumerate((caption, slider, readout)):
                 item.setToolTip(f"{spec.hint}\n范围 {spec.low} 至 {spec.high}，步长 {spec.step}")
                 grid.addWidget(item, line, col)
@@ -442,7 +500,7 @@ class Parameters(QFrame):
             grid.setAlignment(slider, Qt.AlignmentFlag.AlignVCenter)
             line += 1
         basics.addLayout(grid, 1)
-        self.detail = label("", "sub")
+        self.detail = label("每次只调一项，再点「试听人声」对比。", "sub")
         self.detail.setFixedHeight(26)
         basics.addWidget(self.detail)
         self.previous_preset = None
@@ -483,7 +541,7 @@ class Parameters(QFrame):
         self.readouts[index].setText(SPECS[index].display(value))
         if index == 6:
             threshold, ratio, _, _, makeup = compressor_params(value)
-            self.detail.setText(f"压缩阈值 {threshold:.1f} dB   ·   比例 {ratio:.2f}∶1   ·   补偿 +{makeup:.2f} dB")
+            self.detail.setToolTip(f"压缩阈值 {threshold:.1f} dB   ·   比例 {ratio:.2f}∶1   ·   补偿 +{makeup:.2f} dB")
 
     def restore(self):
         current = self.preset
@@ -501,10 +559,21 @@ class Parameters(QFrame):
         self.remove_button.setEnabled(current in self.custom_names)
         self.update_hints()
 
+    def reverb_hint(self):
+        hint = SPECS[7].hint
+        if self.preset == HALL:
+            hint += "「空灵现场」使用立体声长混响，尾音更长。"
+        return hint
+
+    def open_help(self):
+        show_parameter_help(self, self.reverb_hint())
+
     def update_hints(self):
         spec = SPECS[7]
-        note = ("立体声长混响 · 预延迟 60 ms / 衰减 2.6 秒" if self.preset == HALL else spec.hint)
-        self.sliders[7].setToolTip(f"{note}\n范围 {spec.low} 至 {spec.high}，步长 {spec.step}")
+        note = self.reverb_hint()
+        for widget in (self.captions[7], self.sliders[7], self.readouts[7]):
+            widget.setToolTip(f"{note}\n范围 {spec.low} 至 {spec.high}，步长 {spec.step}")
+        self.sliders[7].setAccessibleDescription(note)
 
     def unique_name(self):
         index = 1
@@ -595,6 +664,8 @@ class MainWindow(QMainWindow):
         self.editor = None
         self.closing = False
         self.source = self.destination = self.result = None
+        self.preview_cache = self.preview_path = None
+        self.applied_pitch = None
         self.last_message = ""
         self.setAcceptDrops(True)
         scroll = QScrollArea()
@@ -629,7 +700,11 @@ class MainWindow(QMainWindow):
         right, box = card()
         self.external = button("系统播放器", self.open_file, "text")
         self.external.setEnabled(False)
-        box.addLayout(row(label("成品试听", "head"), None, self.external))
+        self.preview_title = label("试听", "head")
+        self.audition = button("试听人声", self.preview_vocal)
+        self.audition.setEnabled(False)
+        self.audition.setToolTip("试听当前参数处理后的人声，调参后可重新试听。伴奏与整曲母带在导出时处理。")
+        box.addLayout(row(self.preview_title, None, self.audition, self.external))
         self.player = Player(self.append)
         box.addWidget(self.player, 1)
         self.path = field("成品路径将在处理完成后显示")
@@ -649,15 +724,20 @@ class MainWindow(QMainWindow):
         self.log.setFixedHeight(86)
         self.log.setPlaceholderText("处理日志 · 首次运行需下载约 64 MiB 人声模型")
         box.addWidget(self.log)
+        self.use_graphical = QCheckBox("使用图形化修音")
+        self.use_graphical.setToolTip("试听和导出使用当前图形化编辑。取消勾选可改用主界面的音准设置，编辑会保留到本次会话结束。")
+        self.use_graphical.toggled.connect(self.pitch_mode_changed)
+        self.use_graphical.hide()
+        box.addWidget(self.use_graphical)
         actions = QHBoxLayout()
-        self.start = button("开始修音", self.begin, "go")
+        self.start = button("导出成品", self.begin, "go")
         self.start.setEnabled(False)
         self.graph = button("图形化修音", self.graphical)
         self.graph.setEnabled(False)
-        self.graph.setToolTip("分离人声后进入音高画布，确认后按当前音色预设导出。不会重复应用左侧自动纠音。")
+        self.graph.setToolTip("在音高画布编辑人声，应用后返回主界面继续调音与试听。")
         self.master = button("一键母带", self.mastering)
         self.master.setEnabled(False)
-        self.master.setToolTip(f"直接对所选文件的音轨进行响度标准化与限幅，目标 {MASTER_TARGET} LUFS。")
+        self.master.setToolTip(ONE_CLICK_MASTER_HINT)
         self.cancel = button("取消任务", self.stop)
         self.cancel.setEnabled(False)
         actions.addWidget(self.start, 1)
@@ -692,6 +772,14 @@ class MainWindow(QMainWindow):
     def select(self, path):
         if self.worker is not None or not path.is_file():
             return
+        if self.source is not None and path.resolve() == self.source.resolve():
+            return
+        self.clear_output()
+        self.clear_preview_cache()
+        self.applied_pitch = None
+        self.use_graphical.setChecked(False)
+        self.use_graphical.hide()
+        self.graph.setText("图形化修音")
         self.source = path
         self.parameters.reference.invalidate()
         self.parameters.reference.analyze.setEnabled(True)
@@ -699,8 +787,8 @@ class MainWindow(QMainWindow):
         self.source_edit.setToolTip(str(path))
         self.filetype.setText(path.suffix[1:].upper()[:8] or "媒体")
         self.update_dest()
-        self.clear_output()
         self.start.setEnabled(True)
+        self.audition.setEnabled(True)
         self.graph.setEnabled(True)
         self.master.setEnabled(True)
         self.status.setText("准备就绪")
@@ -718,6 +806,13 @@ class MainWindow(QMainWindow):
 
     def clear_output(self):
         self.player.reset()
+        if self.preview_path is not None:
+            try:
+                self.preview_path.unlink(missing_ok=True)
+            except OSError:
+                pass  # Windows 播放器可能仍在释放文件，关闭缓存时再清理。
+            self.preview_path = None
+        self.preview_title.setText("试听")
         self.result = None
         self.external.setEnabled(False)
         self.folder.setEnabled(False)
@@ -727,6 +822,33 @@ class MainWindow(QMainWindow):
         self.progress.setValue(0)
         self.percentage.setText("0%")
         self.last_message = ""
+
+    def clear_preview_cache(self):
+        if self.preview_cache is not None:
+            self.preview_cache.cleanup()
+            self.preview_cache = None
+
+    def ensure_preview_cache(self):
+        if self.preview_cache is None:
+            try:
+                self.preview_cache = TemporaryDirectory(prefix="VocalDesk-preview-", ignore_cleanup_errors=True)
+            except OSError as exc:
+                self.failed("无法创建试听缓存", str(exc))
+                return False
+        return True
+
+    def pitch_mode_changed(self, enabled):
+        self.parameters.pitch.setDisabled(enabled)
+        if self.preview_path is not None:
+            self.clear_output()
+            self.status.setText("请重新试听当前音高设置")
+
+    def preview_vocal(self):
+        if self.worker is not None or not self.source:
+            return
+        self.clear_output()
+        if self.ensure_preview_cache():
+            self.launch(False, preview=True)
 
     def begin(self):
         if self.worker is not None or not self.source:
@@ -747,7 +869,8 @@ class MainWindow(QMainWindow):
         if self.worker is not None or not self.source:
             return
         self.clear_output()
-        self.launch(False, graphical=True)
+        if self.ensure_preview_cache():
+            self.launch(False, graphical=True)
 
     def mastering(self):
         if self.worker is not None or not self.source:
@@ -756,12 +879,13 @@ class MainWindow(QMainWindow):
         self.launch(False, mastering=True)
 
     @pyqtSlot(object)
-    def open_editor(self, score):
+    def open_editor(self, session):
         if not self.worker or self.closing or self.worker.cancelled.is_set():
             return
         try:
             from .editor import PitchEditor
-            editor = PitchEditor(score, self.worker, self.source.name, self)
+            score, initial = session
+            editor = PitchEditor(score, self.worker, self.source.name, self, initial=initial)
             self.editor = editor
             editor.finished.connect(self.editor_done)
             editor.open()
@@ -781,16 +905,22 @@ class MainWindow(QMainWindow):
                     self.stop()
             editor.deleteLater()
 
-    def launch(self, matching, graphical=False, *, mastering=False):
+    def launch(self, matching, graphical=False, *, mastering=False, preview=False):
         self.graph.setEnabled(False)
+        self.use_graphical.setEnabled(False)
+        self.audition.setEnabled(False)
         self.master.setEnabled(False)
         self.files.setEnabled(False)
         self.parameters.setEnabled(False)
         self.start.setEnabled(False)
         if mastering:
             self.master.setText("正在母带处理…")
+        elif preview:
+            self.audition.setText("准备试听…")
+        elif graphical:
+            self.graph.setText("准备音高画布…")
         else:
-            self.start.setText("正在分析…" if matching else "正在修音…")
+            self.start.setText("正在分析…" if matching else "正在导出…")
         self.cancel.setEnabled(True)
         self.status.setText("正在加载处理模块")
         if mastering:
@@ -799,17 +929,28 @@ class MainWindow(QMainWindow):
             job = dict(source=self.source, params=self.parameters.snapshot(), preset=self.parameters.preset,
                        effects=self.parameters.advanced.snapshot(), rack=self.parameters.rack.snapshot())
             if matching:
-                job.update(reference=self.parameters.reference.path)
+                job.update(reference=self.parameters.reference.path, bypass=self.parameters.rack.bypass.isChecked())
             else:
                 job.update(destination=self.dest, keep=self.keep.isChecked(), tuning=self.parameters.pitch.snapshot())
-        worker = Worker(job, self, matching=matching, mastering=mastering)
+                if self.preview_cache is not None:
+                    job["preview_dir"] = Path(self.preview_cache.name)
+                if graphical or self.use_graphical.isChecked():
+                    job["applied_pitch"] = self.applied_pitch
+        worker = Worker(job, self, matching=matching, mastering=mastering, preview=preview)
         self.worker = worker
         queued = Qt.ConnectionType.QueuedConnection
         if graphical:
             worker.graphical = True
             worker.ready.connect(self.open_editor, queued)
         worker.progress.connect(self.on_progress, queued)
-        worker.success.connect(self.matched if matching else self.completed, queued)
+        on_success = self.completed
+        if matching:
+            on_success = self.matched
+        elif preview:
+            on_success = self.preview_ready
+        elif graphical:
+            on_success = self.pitch_applied
+        worker.success.connect(on_success, queued)
         worker.problem.connect(self.failed, queued)
         worker.aborted.connect(self.aborted, queued)
         worker.finished.connect(self.unlock, queued)
@@ -832,8 +973,25 @@ class MainWindow(QMainWindow):
         self.status.setText("分析完成 · 请检查推荐值")
 
     @pyqtSlot(object)
+    def pitch_applied(self, applied):
+        self.applied_pitch = applied
+        self.use_graphical.setChecked(True)
+        self.use_graphical.show()
+        self.status.setText("已应用图形化修音 · 可继续调音")
+
+    @pyqtSlot(object)
+    def preview_ready(self, result):
+        self.preview_path = result.path
+        self.preview_title.setText("人声试听")
+        self.status.setText("可继续调整参数，满意后导出")
+        if not self.closing:
+            self.player.load(result)
+            self.player.player.play()
+
+    @pyqtSlot(object)
     def completed(self, result):
         self.result = result
+        self.preview_title.setText("成品试听")
         self.status.setText("母带完成" if self.worker and self.worker.mastering else "修音完成")
         self.path.setText(str(result.path))
         self.path.setToolTip(str(result.path))
@@ -871,12 +1029,16 @@ class MainWindow(QMainWindow):
         self.worker.deleteLater()
         self.worker = None
         self.graph.setEnabled(self.source is not None)
+        self.graph.setText("继续编辑" if self.applied_pitch is not None else "图形化修音")
+        self.use_graphical.setEnabled(True)
+        self.audition.setEnabled(self.source is not None)
+        self.audition.setText("试听人声")
         self.master.setEnabled(self.source is not None)
         self.master.setText("一键母带")
         self.files.setEnabled(True)
         self.parameters.setEnabled(True)
         self.start.setEnabled(True)
-        self.start.setText("开始修音")
+        self.start.setText("导出成品")
         self.cancel.setEnabled(False)
         if self.closing:
             QTimer.singleShot(0, self.close)
@@ -903,5 +1065,6 @@ class MainWindow(QMainWindow):
                 if not self.worker:
                     QTimer.singleShot(0, self.close)
             return
-        self.player.player.stop()
+        self.player.reset()
+        self.clear_preview_cache()
         event.accept()

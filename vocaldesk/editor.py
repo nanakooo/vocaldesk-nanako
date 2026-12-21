@@ -8,16 +8,17 @@ from PyQt6.QtWidgets import (QDialog,QVBoxLayout,QLabel,QCheckBox,QComboBox,QScr
 from .gui import button, label, row, card, StepSlider
 from .score import Edits
 from .roll import Roll, name
+from .settings import GRAPHICAL_HINTS
 
 
 class PitchEditor(QDialog):
-    def __init__(self,score,worker,filename,parent=None):
+    def __init__(self,score,worker,filename,parent=None, *, initial=None):
         super().__init__(parent)
         self.setWindowTitle("清唱  /  图形化修音    ·    "+filename)
         self.setWindowFlags(self.windowFlags() | Qt.WindowType.WindowMaximizeButtonHint)
         self.score=score
         self.worker=worker
-        self.state=Edits(score.original)
+        self.state=Edits(score.original) if initial is None else initial
         self.history=[]
         self.future=[]
         self.sliding=None
@@ -57,7 +58,8 @@ class PitchEditor(QDialog):
         self.redo_btn=button('重做',self.redo)
         self.snap=QCheckBox('半音吸附')
         self.snap.setChecked(True)
-        self.snap.setToolTip('拖动时自动落在最近的半音上。关闭后可自由微调。')
+        self.snap.setToolTip(GRAPHICAL_HINTS[0][1])
+        self.snap.setAccessibleDescription(GRAPHICAL_HINTS[0][1])
         body.addLayout(row(label('图形化修音','brand'),self.count,None,self.snap,
                            self.undo_btn,self.redo_btn))
         frame,plot=card()
@@ -115,19 +117,19 @@ class PitchEditor(QDialog):
         self.controls={}
         strip=QHBoxLayout()
         strip.setSpacing(25)
-        for field,title,hint in [
-          ('amount','修准力度','越高越接近标准音高，仅对自动修准的音符生效'),
-          ('vibrato','自然度 / 保留颤音','越高越多地保留颤音和音符内部起伏'),
-          ('glide','滑音衔接','越高则相邻音符的修正量过渡越平滑')]:
+        for field, (title, hint) in zip(('amount', 'vibrato', 'glide'), GRAPHICAL_HINTS[1:], strict=True):
             val=label('','val')
             slider=StepSlider(Qt.Orientation.Horizontal)
             slider.setRange(0,100)
             slider.setAccessibleName(title)
             slider.setToolTip(hint)
+            slider.setAccessibleDescription(hint)
             self.controls[field]=(slider,val)
             group=QVBoxLayout()
             group.setSpacing(1)
-            group.addLayout(row(label(title),None,val))
+            caption = label(title)
+            caption.setToolTip(hint)
+            group.addLayout(row(caption,None,val))
             group.addWidget(slider)
             strip.addLayout(group,1)
             slider.sliderPressed.connect(self.begin_slider)
@@ -142,8 +144,9 @@ class PitchEditor(QDialog):
         self.ab=button('修前 / 修后对比',lambda:self.listen('ab'))
         self.halt=button('停止',self.stop)
         self.status=label('就绪','val')
-        self.confirm=button('确认并导出',self.accept,'go')
-        self.discard=button('取消任务',self.reject)
+        self.confirm=button('应用修音并返回',self.accept,'go')
+        self.confirm.setToolTip("应用当前的音高编辑，返回主界面继续调音与试听。")
+        self.discard=button('放弃本次编辑',self.reject)
         body.addLayout(row(self.before,self.after,self.ab,self.halt,self.status,None,
                            self.discard,self.confirm))
         for b in self.findChildren(QPushButton):

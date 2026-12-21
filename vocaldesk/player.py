@@ -45,7 +45,7 @@ class Wave(QWidget):
         if not self.peaks:
             p.setPen(QColor("#d1e9ed"))
             p.drawText(0, int(h*.64), w, int(h*.23), Qt.AlignmentFlag.AlignCenter,
-                       "修音完成后，在这里试听或观看视频")
+                       "试听人声或查看导出成品")
         p.end()
 
 

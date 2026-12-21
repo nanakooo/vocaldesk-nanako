@@ -43,25 +43,17 @@ def render(inputs, target, fn, report, label, lo, hi, final=False):
         report(hi, label)
 
 
-def process(folder, p, report, tuning=PitchSettings(), effects=Effects(), preset="", *, edited=None, release=False, rack=Rack()):
-    v = edited or folder / "02-vocal.wav"
-    music = folder / "03-instrumental.wav"
+def render_vocal(folder, v, p, report, tuning, effects, preset, rack, *, edited=None, retire=lambda *paths: None):
+    v = edited or v
     clean = folder / "04-clean.wav"
     tone = folder / "05-tone.wav"
     room = folder / "06-room.wav"
-    master = folder / "07-master.wav"
-    def retire(*paths):
-        # 只在新建的单任务目录内回收最后一次使用完的缓存，Windows 文件锁留到 finally 统一重试。
-        if release:
-            for file in paths:
-                if file.parent == folder:
-                    try:
-                        file.unlink(missing_ok=True)
-                    except OSError:
-                        pass
-
-    render([v], clean, lambda x: finish.clean(x, p, rack), report,
-           "高通、降噪与去齿音" if not rack.inhale else "识别吸气、降噪与去齿音", 57, 61)
+    cleanup = ["高通", "降噪", "去齿音"]
+    if rack.plosive:
+        cleanup.insert(0, "喷麦抑制")
+    if rack.inhale:
+        cleanup.insert(0, "吸气抑制")
+    render([v], clean, lambda x: finish.clean(x, p, rack), report, "、".join(cleanup), 57, 61)
     retire(v)
     tuned = clean
     if edited is not None:
@@ -78,6 +70,25 @@ def process(folder, p, report, tuning=PitchSettings(), effects=Effects(), preset
     retire(tuned)
     render([tone], room, lambda x: finish.room(x, p, preset, rack), report,
            ("立体声长混响" if preset==HALL else "轻度房间混响"), 75, 78)
+    return tone, room
+
+
+def process(folder, p, report, tuning=PitchSettings(), effects=Effects(), preset="", *, edited=None, release=False, rack=Rack()):
+    music = folder / "03-instrumental.wav"
+    master = folder / "07-master.wav"
+
+    def retire(*paths):
+        # 只在新建的单任务目录内回收缓存，Windows 文件锁留到 finally 统一重试。
+        if release:
+            for file in paths:
+                if file.parent == folder:
+                    try:
+                        file.unlink(missing_ok=True)
+                    except OSError:
+                        pass
+
+    tone, room = render_vocal(folder, folder / "02-vocal.wav", p, report, tuning, effects, preset, rack,
+                              edited=edited, retire=retire)
     backing = music
     if effects.duck:
         backing = folder / "06b-ducked.wav"

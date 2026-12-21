@@ -8,7 +8,7 @@ import numpy as np
 import soundfile as sf
 
 from vocaldesk import dsp, studio, reference
-from vocaldesk.settings import Effects, PRESETS, EFFECT_PRESETS, SR, CUSTOM
+from vocaldesk.settings import Effects, PRESETS, EFFECT_PRESETS, SR, CUSTOM, Rack
 from vocaldesk.pipeline import Job, Cancelled
 
 
@@ -84,6 +84,21 @@ class StudioTests(unittest.TestCase):
 
 
 class MatchingTests(unittest.TestCase):
+    def test_reference_mix_uses_processed_voice_and_clamps_loudness(self):
+        p = PRESETS["流行通用"]
+        voice = tone(270) + tone(600) + tone(1100) + tone(4500, .04) + tone(10000, .006)
+        backing = tone(130)
+        target = voice + tone(10000, .025)
+        baseline = reference.recommend(p, reference.profile([voice]), reference.profile([target]))
+        matched = reference._match_mix(baseline, Rack(), [voice], [voice], [backing], [target],
+                                       [backing * .5], -6.7, Effects(), "流行通用", lambda *_: None)
+        self.assertEqual(matched.suggested_rack.target, -8)
+        self.assertGreater(matched.suggested.vocal_db, p.vocal_db)
+        self.assertGreater(matched.suggested_rack.bands[-1].db, 0)
+        self.assertEqual(matched.previous_rack, Rack())
+        self.assertEqual(matched.suggested.wet, p.wet)
+        self.assertIsNone(reference._balance([voice], [np.zeros_like(voice)]))
+
     def test_suggestion_bounds(self):
         a=reference.builtin()
         self.assertGreater(a.seconds,10)

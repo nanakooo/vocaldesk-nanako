@@ -14,6 +14,21 @@ def gain(db):
 CEILING = gain(-1.0)
 
 
+def noise_floor(power):
+    """有清晰的录音间隙时，用这些片段估计持续底噪；否则保守估计。"""
+    # 排除 STFT 首尾的补零帧，避免把曲首曲尾误当成无噪声。
+    frames = power[:, 2:-2] if power.shape[1] > 8 else power
+    floor = np.quantile(frames, .16, axis=1, keepdims=True).astype("f")
+    energy = np.sum(frames, axis=0)
+    quiet = np.quantile(energy, .16)
+    pauses = energy <= quiet * 2.5
+    if quiet > 0 and pauses.sum() >= 6 and np.quantile(energy, .75) > quiet * 8:
+        # 中位数比频带最安静的少数样本更能反映持续的背景声。
+        estimate = np.median(frames[:, pauses], axis=1, keepdims=True)
+        return np.maximum(floor, estimate)
+    return floor
+
+
 def clean(x, p):
     """二阶高通、保守的谱减噪、按帧检测的 5–9 kHz 去齿音。"""
     sos = signal.butter(2, p.hpf, btype="highpass", fs=SR, output="sos")
@@ -27,7 +42,7 @@ def clean(x, p):
     power = np.mean(np.abs(z)**2, axis=0)
     mask = np.ones_like(power)
     if p.noise:
-        floor = np.quantile(power, .16, axis=1, keepdims=True).astype("f")
+        floor = noise_floor(power)
         # 只在接近噪声底时衰减。保留最低增益，避免硬门限切断句尾。
         probability = (1.8 * floor) / (power + 1.8 * floor + 1e-13)
         mask -= .85 * p.noise * ndimage.gaussian_filter(probability, (1.6, 2))
@@ -113,9 +128,10 @@ def room(x, wet):
     return (1-wet)*x + wet*reflections
 
 
-def limit(x):
-    """前瞻约 5 ms，释放 90 ms。整段不移动采样，避免引入音画延迟。"""
-    look = round(SR*.005)
+def limit(x, *, fast=False):
+    """默认前瞻 5 ms、释放 90 ms。高响度母带缩短包络以免瞬态压低整句。"""
+    look = round(SR * (.002 if fast else .005))
+    release_seconds = .030 if fast else .090
     peak = np.max(np.abs(x), axis=1).astype("d")
     # 奇数窗以当前点为左端。平滑时把起音的时间限制在前瞻窗内。
     n = look + 1 + look % 2
@@ -130,7 +146,7 @@ def limit(x):
     previous = 0.
     for pos in range(0, len(x), step):
         piece = need[pos:pos+step]
-        weights = np.exp((np.arange(len(piece))+1) / (.090*SR))
+        weights = np.exp((np.arange(len(piece))+1) / (release_seconds*SR))
         held = np.maximum.accumulate(piece*weights)
         release[pos:pos+step] = np.maximum(held, previous) / weights
         previous = max(held[-1], previous) / weights[-1]

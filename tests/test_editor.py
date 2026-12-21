@@ -2,6 +2,7 @@
 import os
 os.environ.setdefault('QT_QPA_PLATFORM','offscreen')
 import io
+import json
 import tempfile
 import unittest
 from dataclasses import replace
@@ -96,6 +97,54 @@ class EditAudio(unittest.TestCase):
             with self.assertRaises(pipeline.Cancelled):
                 pipeline.run(job,quiet,editor=lambda *_:None)
             self.assertEqual(list(job.destination.iterdir()),[result.path])
+
+    def test_session_reuses_graphical_edits_for_preview_and_export(self):
+        cache = self.d / "session"
+        cache.mkdir()
+        job = pipeline.Job(self.src, self.d / "out", "流行通用", PRESETS["流行通用"], preview_dir=cache)
+
+        def split(wav, vocal, backing, model, report):
+            x, rate = sf.read(wav)
+            sf.write(vocal, x, rate, subtype="FLOAT")
+            sf.write(backing, x * 0, rate, subtype="FLOAT")
+
+        def apply(folder, score, initial):
+            self.assertIsNone(initial)
+            return Edits(score.original).transpose([0], 2, True)
+
+        def resume(folder, score, initial):
+            self.assertEqual(initial, applied.edits)
+            return initial
+
+        with patch("vocaldesk.separate.ensure_model", return_value=None), patch(
+                "vocaldesk.separate.separate", side_effect=split) as separate, patch.object(
+                va, "analyze", wraps=va.analyze) as analyze, patch.object(
+                va, "export", wraps=va.export) as render, patch.object(
+                pitch, "correct", side_effect=AssertionError("图形化修音不能叠加自动纠音")):
+            applied = pipeline.run_edit(job, quiet, lambda: False, apply)
+            job = replace(job, applied_pitch=applied)
+            with self.assertRaises(pipeline.Cancelled):
+                pipeline.run_edit(job, quiet, lambda: False, lambda *_: None)
+            self.assertIs(pipeline.run_edit(job, quiet, lambda: False, resume), applied)
+            preview = pipeline.run_preview(job, quiet)
+            self.assertFalse(job.destination.exists())
+            adjusted = replace(job, params=replace(job.params, wet=0), keep=True)
+            result = pipeline.run(adjusted, quiet)
+            for path in (preview.path, result.path):
+                x = sf.read(path)[0][4500:39000, 0]
+                freq = abs(np.fft.rfft(x * np.hanning(len(x)), SR * 5)).argmax() / 5
+                self.assertAlmostEqual(freq, 246.94, delta=.6)
+            settings = json.loads((result.cache / "settings.json").read_text(encoding="utf8"))
+            self.assertEqual(settings["tuning"]["mode"], "graphical")
+            self.assertTrue((result.cache / "edits.json").is_file())
+            self.assertTrue((result.cache / "pitch-hz.npy").is_file())
+            separate.assert_called_once()
+            analyze.assert_called_once()
+            render.assert_called_once()
+            changed = self.src.stat()
+            os.utime(self.src, ns=(changed.st_atime_ns, changed.st_mtime_ns + 2_000_000_000))
+            with self.assertRaisesRegex(ValueError, "已变化"):
+                pipeline.run_preview(job, quiet)
 
 
 class EditorGUI(unittest.TestCase):
