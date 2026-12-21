@@ -11,6 +11,8 @@ class Note:
     phrase: int
     mode: str = 'raw'             # raw / auto / manual
     offset: float = 0.
+    shift: int = 0  # 时间偏移，以 10 ms 为单位
+    timing_locked: bool = False
 
     def height(self, amount):
         if self.mode == 'manual':
@@ -43,6 +45,7 @@ class Score:
     phrases: tuple
     samples: int
     stable: int = 0
+    beats: tuple = ()
 
 
 @dataclass(frozen=True)
@@ -52,12 +55,92 @@ class Edits:
     vibrato: int = 75
     glide: int = 60
 
+    def timing(self, score, phrase):
+        """原始起音作为时间锚点，音高编辑的边界仍以原始录音为准。"""
+        ticks = [phrase.start]
+        moved = [phrase.start]
+        for i in phrase.ids():
+            start = score.original[i].start
+            if start > phrase.start:
+                ticks.append(start)
+                moved.append(start + self.notes[i].shift)
+            elif start == 0:
+                moved[0] = self.notes[i].shift
+        return ticks + [phrase.end], moved + [phrase.end]
+
+    def move_time(self, score, ids, delta):
+        ids = set(ids)
+        if not ids or not delta:
+            return self
+        phrase = score.phrases[score.original[min(ids)].phrase]
+        # 每段至少保留一半的时间，避免相邻音符重叠或被挤成瞬间。
+        lower, upper = -60, 60
+        for i in ids:
+            start = score.original[i].start
+            now = start + self.notes[i].shift
+            lower = max(lower, -30 - self.notes[i].shift)
+            upper = min(upper, 30 - self.notes[i].shift)
+            if i-1 not in ids:
+                prev = score.original[i-1].start if i > phrase.first else phrase.start
+                shift = self.notes[i-1].shift if i > phrase.first else 0
+                lower = max(lower, prev + shift + (start-prev+1)//2 - now)
+            if i+1 not in ids:
+                nxt = score.original[i+1].start if i+1 < phrase.stop else phrase.end
+                shift = self.notes[i+1].shift if i+1 < phrase.stop else 0
+                upper = min(upper, nxt + shift - (nxt-start+1)//2 - now)
+            if start == phrase.start and start != 0:
+                upper = min(upper, 0)
+        delta = min(upper, max(lower, delta))
+        if not delta:
+            return self
+        notes = list(self.notes)
+        for i in ids:
+            notes[i] = replace(notes[i], shift=notes[i].shift + delta, timing_locked=True)
+        return replace(self, notes=tuple(notes))
+
+    def reset_timing(self):
+        return replace(self, notes=tuple(replace(n, shift=0, timing_locked=False) for n in self.notes))
+
+    def align(self, score, strength):
+        from bisect import bisect_left
+        notes = list(self.notes)
+        for phrase in score.phrases:
+            for i in phrase.ids():
+                if notes[i].timing_locked:
+                    continue
+                start = score.original[i].start
+                pos = bisect_left(score.beats, start)
+                nearby = score.beats[max(0, pos-1):pos+1]
+                beat = min(nearby, key=lambda b: abs(b-start), default=start)
+                shift = round((beat-start)*strength/100) if abs(beat-start) <= 10 else 0
+                # 优先保留手动位置，同时保证连续两次对齐不会叠加偏移。
+                notes[i] = replace(notes[i], shift=0 if start == phrase.start else shift)
+            # 从两端向内约束，给已锁定的起音和句子边缘留足空间。
+            limit = 0
+            for i in phrase.ids():
+                start = score.original[i].start
+                left = score.original[i-1].start if i > phrase.first else phrase.start
+                limit -= (start-left)//2
+                if not notes[i].timing_locked:
+                    notes[i] = replace(notes[i], shift=max(limit, notes[i].shift))
+                limit = notes[i].shift
+            limit = 0
+            for i in reversed(phrase.ids()):
+                start = score.original[i].start
+                right = score.original[i+1].start if i+1 < phrase.stop else phrase.end
+                limit += (right-start)//2
+                if not notes[i].timing_locked:
+                    notes[i] = replace(notes[i], shift=min(limit, notes[i].shift))
+                limit = notes[i].shift
+        return replace(self, notes=tuple(notes))
+
     def apply(self, score, ids, auto):
         notes = list(self.notes)
         ids = set(ids)
         for i in ids:
             n = notes[i]
-            notes[i] = replace(n, mode='auto', offset=0.) if auto else score.original[i]
+            notes[i] = (replace(n, mode='auto', offset=0.) if auto else
+                        replace(score.original[i], shift=n.shift, timing_locked=n.timing_locked))
         if not auto:
             # 恢复边界时只收回相邻音符借用的区间，不覆盖邻居的音高。
             for i in ids:

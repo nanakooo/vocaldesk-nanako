@@ -96,7 +96,7 @@ class PitchEditor(QDialog):
         self.bar.valueChanged.connect(self.pan)
         plot.addWidget(self.bar)
         self.detail=label('','val')
-        plot.addLayout(row(self.detail,None,label('上下拖动调音高  ·  左右拖边界  ·  空白处框选或 Ctrl 多选','sub')))
+        plot.addLayout(row(self.detail,None,label('上下改音高  ·  左右移时间  ·  拖边缘改范围','sub')))
         self.canvas.changed.connect(self.describe)
         self.canvas.began.connect(self.stop)
         self.canvas.edited.connect(self.change)
@@ -110,10 +110,27 @@ class PitchEditor(QDialog):
         self.fix=button('修准当前句',lambda:self.action('phrase',True))
         self.one=button('还原当前音符',lambda:self.action('one',False))
         self.region=button('还原当前句',lambda:self.action('phrase',False))
-        self.clear=button('还原整首',lambda:self.action('all',False))
+        self.clear=button('还原全曲音高',lambda:self.action('all',False))
         self.full.setToolTip("按当前力度处理全部音符，覆盖手动音高。可撤销。")
         self.fix.setToolTip("只自动修正当前句，其他句子保持不变。")
         settings.addLayout(row(self.full,self.fix,None,self.one,self.region,self.clear))
+        self.align_button = button("智能对齐", self.align)
+        self.align_button.setEnabled(bool(score.beats))
+        self.align_button.setToolTip("对齐整首歌中靠近伴奏重音的起音，保留手动拖动的时间。")
+        self.strength = StepSlider(Qt.Orientation.Horizontal)
+        self.strength.setAccessibleName("节奏对齐力度")
+        self.strength.setRange(0, 100)
+        self.strength.setValue(60)
+        self.strength.setMaximumWidth(140)
+        self.strength.setToolTip("先调力度，再点击智能对齐。力度越大，起音越靠近蓝色虚线。")
+        percent = label("60%", "val")
+        self.strength.valueChanged.connect(lambda value: percent.setText(f"{value}%"))
+        self.reset_time = button("还原全曲节奏", lambda: self.change(self.state.reset_timing()))
+        self.mix_before = button("对齐前合听", lambda: self.listen('mix_before'))
+        self.mix_after = button("对齐后合听", lambda: self.listen('mix'))
+        beat_hint = "蓝色虚线为伴奏重音" if score.beats else "未检测到稳定节拍，可左右拖动"
+        settings.addLayout(row(self.align_button, self.strength, percent, label(beat_hint, "sub"),
+                               None, self.reset_time, self.mix_before, self.mix_after))
         self.controls={}
         strip=QHBoxLayout()
         strip.setSpacing(25)
@@ -136,7 +153,7 @@ class PitchEditor(QDialog):
             slider.sliderReleased.connect(self.end_slider)
             slider.valueChanged.connect(lambda v,key=field:self.slide(key,v))
         settings.addLayout(strip)
-        self.help=label('先点「全曲自动修音」或「修准当前句」，再拖动音符微调。试听仅播放人声。','sub')
+        self.help=label('拖音符中间，向左提前、向右推迟。合听会加入原伴奏，满意后点「应用修音并返回」。','sub')
         settings.addWidget(self.help)
         self.before=button('听修前',lambda:self.listen('before'))
         self.after=button('只听当前句',lambda:self.listen('after'))
@@ -173,7 +190,13 @@ class PitchEditor(QDialog):
         n=c.state.notes[c.current]
         v=n.height(c.state.amount)
         desc={'auto':'自动修准','manual':'手动调整','raw':'原唱'}[n.mode]
-        self.detail.setText(f'已选 {len(c.selected)} 个   ·   {desc}   ·   最近半音 {name(v)}   ·   {n.start/100:.2f} – {n.end/100:.2f} 秒')
+        self.detail.setText(f'已选 {len(c.selected)} 个   ·   {desc}   ·   {name(v)}   ·   时间 {n.shift*10:+d} 毫秒')
+
+    def align(self):
+        updated = self.state.align(self.score, self.strength.value())
+        changed = sum(a.shift != b.shift for a, b in zip(updated.notes, self.state.notes))
+        self.change(updated)
+        self.status.setText(f"已调整 {changed} 个起音" if changed else "没有新的调整")
 
     def go(self,step):
         self.combo.setCurrentIndex(max(0,min(len(self.score.phrases)-1,self.combo.currentIndex()+step)))
@@ -339,7 +362,10 @@ class PitchEditor(QDialog):
         after=self.mode=='after' or (self.mode=='ab' and ms>=self.ms+220)
         if after and self.mode=='ab':
             ms-=self.ms+220
-        self.status.setText('B  修后人声' if after else 'A  修前人声')
+        if self.mode in ('mix', 'mix_before'):
+            self.status.setText('对齐后合听' if self.mode == 'mix' else '对齐前合听')
+        else:
+            self.status.setText('B  修后人声' if after else 'A  修前人声')
         c=self.canvas
         c.cursor_frame=c.phrase.start+min(ms,self.ms)/10
         if c.scale>1 and not c.left<=c.x(c.cursor_frame)<c.width()-3:

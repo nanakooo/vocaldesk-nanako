@@ -2,6 +2,8 @@
 from PyQt6.QtCore import Qt,QPointF,QRectF,pyqtSignal
 from PyQt6.QtGui import QColor,QPainter,QPen,QPainterPath
 from PyQt6.QtWidgets import QWidget
+from bisect import bisect_left
+import numpy as np
 
 C = QColor
 ALIGN = Qt.AlignmentFlag.AlignCenter
@@ -83,8 +85,9 @@ class Roll(QWidget):
         st = state or self.state
         n = st.notes[i]
         height = max(7,min(29,self.unit*.83))
-        return QRectF(self.x(n.start)+.55,self.y(n.height(st.amount))-height*.5,
-                      max(3,(n.end-n.start)*self.step-1.1),height)
+        start, end = np.interp([n.start, n.end], *st.timing(self.score, self.phrase))
+        return QRectF(self.x(start)+.55,self.y(n.height(st.amount))-height*.5,
+                      max(3,(end-start)*self.step-1.1),height)
     def hit(self,point):
         if point.x()<self.left or point.y()<self.top:
             return None,None
@@ -136,6 +139,10 @@ class Roll(QWidget):
             p.drawLine(QPointF(xx,29),QPointF(xx,self.height()))
             p.setPen(C('#b7ced6'))
             p.drawText(QRectF(xx-32,4,64,23),ALIGN,f'{t//6000:02}:{t/100%60:04.1f}')
+        beats = self.score.beats
+        for tick in beats[bisect_left(beats, q.start):bisect_left(beats, q.end)]:
+            p.setPen(QPen(C('#56c7df'), 1.2, DASH))
+            p.drawLine(QPointF(self.x(tick), 29), QPointF(self.x(tick), self.height()))
         for i in q.ids():
             n=self.state.notes[i]
             r=self.rect_for(i)
@@ -171,13 +178,14 @@ class Roll(QWidget):
         p.setClipRect(QRectF(self.left,self.top,self.width()-self.left,self.height()-self.top))
         path=QPainterPath()
         prev=0.
-        for t in range(q.start,q.end):
+        ticks = np.interp(np.arange(q.start, q.end), *self.state.timing(self.score, q))
+        for t, moved in enumerate(ticks, q.start):
             m=self.score.midi[t]
             if m>0:
                 if prev and abs(prev-m)<3:
-                    path.lineTo(self.x(t),self.y(m))
+                    path.lineTo(self.x(moved),self.y(m))
                 else:
-                    path.moveTo(self.x(t),self.y(m))
+                    path.moveTo(self.x(moved),self.y(m))
             prev=m
         p.setPen(QPen(C('#e6faff'),1.4))
         p.setBrush(Qt.BrushStyle.NoBrush)
@@ -233,7 +241,7 @@ class Roll(QWidget):
         pt=event.position()
         if not self.drag:
             i,kind=self.hit(pt)
-            self.setCursor(Qt.CursorShape.SizeVerCursor if kind=='move' else
+            self.setCursor(Qt.CursorShape.SizeAllCursor if kind=='move' else
                            Qt.CursorShape.SizeHorCursor if kind else Qt.CursorShape.CrossCursor)
             return
         origin,i,kind,old,initial=self.drag
@@ -243,10 +251,16 @@ class Roll(QWidget):
             self.current=min(self.selected,default=None)
         elif kind=='move':
             dy=origin.y()-pt.y()
-            self.state=old.transpose(initial,dy/self.unit,self.magnet) if abs(dy)>=2 else old
+            dx=pt.x()-origin.x()
+            if abs(dx) > abs(dy) and abs(dx) >= 3:
+                self.state = old.move_time(self.score, initial, round(dx/self.step))
+            else:
+                self.state=old.transpose(initial,dy/self.unit,self.magnet) if abs(dy)>=2 else old
         else:
             n=old.notes[i]
-            tick=(n.start if kind=='left' else n.end)+round((pt.x()-origin.x())/self.step)
+            ticks, moved = old.timing(self.score, self.phrase)
+            edge = np.interp(n.start if kind == 'left' else n.end, ticks, moved)
+            tick = round(np.interp(edge + (pt.x()-origin.x())/self.step, moved, ticks))
             self.state=old.trim(self.score,i,kind=='left',tick)
         self.changed.emit()
         self.update()

@@ -13,7 +13,7 @@ import soundfile as sf
 from PyQt6.QtWidgets import QApplication
 from PyQt6.QtCore import Qt,QPoint
 from PyQt6.QtTest import QTest
-from vocaldesk import pipeline,visual_audio as va,pitch
+from vocaldesk import pipeline,visual_audio as va,pitch,rhythm
 from vocaldesk.score import Edits
 from vocaldesk.settings import PRESETS,SR
 from vocaldesk.gui import MainWindow
@@ -78,6 +78,36 @@ class EditAudio(unittest.TestCase):
         self.assertTrue(np.all(curve(amount=0)==0))
         self.assertGreater(np.std(curve(vibrato=0)),np.std(curve(vibrato=100)))
         self.assertGreater(np.std(curve(glide=0)),np.std(curve(glide=100)))
+
+    def test_beat_alignment_and_manual_override(self):
+        music = np.zeros((6*SR, 2))
+        path = self.d / "03-instrumental.wav"
+        sf.write(path, music, SR)
+        self.assertEqual(rhythm.beats(path, quiet), ())
+        for i in range(25, 600, 50):
+            music[i*pitch.HOP:i*pitch.HOP+200] = .6 * np.hanning(200)[:, None]
+        sf.write(path, music, SR)
+        beats = rhythm.beats(path, quiet)
+        self.assertTrue(any(abs(t-75) <= 1 for t in beats))
+        hz = np.zeros(600)
+        hz[31:69] = 220
+        hz[81:119] = 320
+        score = replace(va.segment(hz, len(music)), beats=beats)
+        edits = Edits(score.original).align(score, 100)
+        self.assertAlmostEqual(edits.notes[1].shift, -6, delta=1)
+        manual = edits.move_time(score, [1], 10)
+        self.assertEqual(manual.align(score, 60).notes[1], manual.notes[1])
+        self.assertEqual(manual.reset_timing(), Edits(score.original))
+        vocal = np.sin(2*np.pi*220*np.arange(len(music))/SR) * np.repeat(hz > 0, pitch.HOP) * .3
+        sf.write(self.src, np.c_[vocal, -.5*vocal], SR, subtype='FLOAT')
+        rendered = sf.read(va.export(self.d, score, edits, quiet))[0]
+        self.assertEqual(rendered.shape, music.shape)
+        self.assertGreater(rendered[76*pitch.HOP:80*pitch.HOP, 0].std(), .1)
+        np.testing.assert_allclose(rendered[:, 1], -.5*rendered[:, 0], atol=1e-6)
+        before, ms = va.preview(self.d, score, edits, 0, "mix_before")
+        after, duration = va.preview(self.d, score, edits, 0, "mix")
+        self.assertEqual(ms, duration)
+        self.assertNotEqual(before, after)
 
     def test_pipeline_bypasses_legacy_corrector(self):
         def stems(wav,out,inst,model,report):
@@ -223,6 +253,17 @@ class EditorGUI(unittest.TestCase):
         self.assertEqual(s.notes[0].end,s.notes[1].start)
         self.e.clear.click()
         self.assertEqual(self.e.state.notes,self.s.original)
+
+    def test_drag_time_undo_and_restore(self):
+        point = self.c.rect_for(1).center().toPoint()
+        self.drag(point, point + QPoint(round(8*self.c.step), 0))
+        self.assertEqual(self.e.state.notes[1].shift, 8)
+        self.assertEqual(self.e.state.notes[1].mode, "raw")
+        self.e.undo_btn.click()
+        self.assertEqual(self.e.state.notes, self.s.original)
+        self.e.redo_btn.click()
+        self.e.reset_time.click()
+        self.assertEqual(self.e.state.notes, self.s.original)
 
     def test_silence(self):
         s=va.segment(np.zeros(20),20*pitch.HOP)

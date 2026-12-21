@@ -5,7 +5,7 @@ import json
 import numpy as np
 import soundfile as sf
 from scipy import ndimage
-from . import pitch
+from . import pitch, rhythm
 from .settings import SR
 from .score import Score, Note, Phrase
 
@@ -57,8 +57,8 @@ def segment(hz, samples):
         j = i+1
         while j < len(notes) and notes[j].start-notes[j-1].end < 26 and notes[j].end-notes[i].start <= 900:
             j += 1
-        lo = max(0,notes[i].start-14)
-        hi = min(len(midi),notes[j-1].end+18)
+        lo = max(0,notes[i].start-40)
+        hi = min(len(midi),notes[j-1].end+40)
         if i:
             lo = max(lo,(notes[i-1].end+notes[i].start)//2)
         if j < len(notes):
@@ -79,6 +79,10 @@ def analyze(folder, report):
         report(62,'识别音符与乐句')
         score = segment(hz,len(source))
     np.save(folder/'pitch-hz.npy',hz,allow_pickle=False)
+    backing = folder / '03-instrumental.wav'
+    if backing.is_file() and score.phrases:
+        report(62, "检测伴奏节拍")
+        score = replace(score, beats=rhythm.beats(backing, report))
     return score
 
 
@@ -114,6 +118,11 @@ def movement(score, edits, phrase):
 
 
 def render_phrase(source, score, edits, phrase):
+    tuned, dry = _render_pitch(source, score, edits, phrase)
+    return rhythm.stretch(tuned, *edits.timing(score, phrase)), dry
+
+
+def _render_pitch(source, score, edits, phrase):
     midi,delta,mask = movement(score,edits,phrase)
     start = phrase.start*H
     length = min(score.samples,phrase.end*H)-start
@@ -133,7 +142,14 @@ def render_phrase(source, score, edits, phrase):
 
 def preview(folder,score,edits,index,kind):
     with sf.SoundFile(folder/'02-vocal.wav') as src:
-        wet,dry = render_phrase(src,score,edits,score.phrases[index])
+        render = _render_pitch if kind == "mix_before" else render_phrase
+        wet,dry = render(src,score,edits,score.phrases[index])
+    if kind in ("mix", "mix_before"):
+        with sf.SoundFile(folder/'03-instrumental.wav') as backing:
+            backing.seek(score.phrases[index].start * H)
+            music = backing.read(len(wet))
+        wet = wet + music
+        dry = dry + music
     if kind == 'ab':
         # 同一增益 A/B，中间留 220ms，两个段落均做极短防爆音淡化。
         y = np.vstack((dry,np.zeros((round(.22*SR),2)),wet))

@@ -734,7 +734,7 @@ class MainWindow(QMainWindow):
         self.start.setEnabled(False)
         self.graph = button("图形化修音", self.graphical)
         self.graph.setEnabled(False)
-        self.graph.setToolTip("在音高画布编辑人声，应用后返回主界面继续调音与试听。")
+        self.graph.setToolTip("在画布调整音高、智能对齐伴奏或左右拖动人声，应用后返回主界面继续调音与试听。")
         self.master = button("一键母带", self.mastering)
         self.master.setEnabled(False)
         self.master.setToolTip(ONE_CLICK_MASTER_HINT)
